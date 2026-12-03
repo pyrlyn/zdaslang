@@ -40,3 +40,34 @@ The bounded verifier validates the complete record list, exact ABI version and z
 5. Keep stock Context heap unchanged. Only an audited opt-in managed source path may use the store; stock unsupported functions remain on stock allocator/interpreter. No collector substitution and no AOT/performance/GC compatibility claim.
 
 Current result: **read-only source audit and gate design, not verified V5 lowering**. The exact constructor/finalizer identity, lifetime and error-flow proof is larger than a token-pattern slice. Existing stock memory fixture and standalone RC proof are retained unmodified; no new build or benchmark was run. Next bounded step is an analyzed AST inventory (no runtime callback) including every linked initializer/finalizer and finalList, then derive acceptance rules from that evidence before implementing the verifier.
+
+## Actual analyzed AST inventory (2026-12-03)
+
+Added diagnostic-only `zdas_frontend_managed_inventory`; one invocation per process, trusted local fixture, compile/analyze only; no Context simulation, no managed callback/records, no ZGC link. The read-only upstream ConstVisitor visits normal and final lists, follows encountered exact Function pointers transitively, labels function/variable/structure identity with per-run stable ordinal IDs rather than addresses, and reports field declaration identity, resolved builtins, effects/mayRaise, and allocation flags. The 128-entry identity limit is not a general resource limit for arbitrary inputs; the printed node count counts visitor events (some leaf nodes receive nested callbacks). The diagnostic text is NOT accepted as a compiler input or semantic proof.
+
+Reproduce using existing pinned isolated adapter:
+
+```sh
+cmake --build .probe-frontend-build --target zdaslang_frontend --parallel 1
+python3 scripts/managed_inventory.py .probe-frontend-build/bridge-lib/libzdaslang_frontend.dylib .probe-upstream-3549930 fixtures/memory_lifetime.das
+```
+
+Observed **final analyzed** primary fixture (compiler status 0, 8 distinct resolved declarations, 18 variable identities, one structure, 69 visitor events):
+
+- Source `new ZdasCell(value = a)` and helper allocation are **ExprAscend(stack=0) -> ExprMakeStruct(constructor=null)**, not ExprNew in the final AST. The exact structure identity is shared by both allocation and field access nodes, size 4, persisted/class/lambda/parent flags false, sole U32 field offset 0, no field initializer or annotations. The initializer uses exact argument identity a (or helper b). FieldIndex is -1, but resolved FieldDeclarationRef index is 0 and owner identity is the same structure; checking fieldIndex alone would reject valid input or misidentify it.
+- Owner variable #3 ptr, alias #4 borrowed is a const raw pointer copy from exact #3, field mutation resolves the builtin `$::+=` (SetAdd, effects=true, mayRaise=false), destination is a resolved field of #3, read captures U32 #5 first from field of #4. Later return reads #5, not the alias. Explicit delete has become a call to exact generated pointer finalize declaration #3, passing the owner by mutable reference. Subsequent null guard uses exact pointer builtin `$::!=` (NotEqu, void-pointer operands) against null then an actual builtin panic with hidden context/line arguments. This must be recognized as a proven unreachable guard only after proving the entire finalizer.
+- Pointer finalize #3 is generated and mayRaise/effectful; its body tests `__this != null`, then calls a second resolved generated structure finalize #8 on ExprPtr2Ref of the exact argument, performs ExprDelete(native=true, no size operand), and copies null to the exact same mutable argument. Finalize #8 has one ExprMemZero of its exact structure argument (nested leaf visitor events may duplicate that node). Neither function can be accepted merely by name or generated flag.
+- The separate helper #7 inscope_value is effectful and mayRaise; its ordinary block has three entries and a separate **finalList of one entry**. Local #17 is marked inScope; allocation and SetAdd are the same identities as above, scalar return reads its named field, and the final list calls the exact pointer finalize #3 on #17. No hidden arbitrary call was accepted. The complete source shape makes a narrow verifier plausible, but error/OOM semantics and proof of the exact zeroing/finalizer, alias-last-use and unreachable guard are still required.
+
+Also compiled four disposable, unexecuted variations of the fixture (absence of a managed callback is unconditional, not yet a semantic exporter gate):
+
+| Variant | Diagnostics observed |
+|---|---|
+| extra field `extra : uint = 0u` | compile OK; two fields, size 8, extra offset 4, initializer present (must refuse V5) |
+| inserted `print("not executed")` | compile OK; extra resolved builtin print, effects=true (must refuse V5) |
+| return string instead of U32 | compile failed, status 2 incompatible return type |
+| read borrowed.value after delete rather than saved scalar | compile OK; late alias reference in return appears in inventory (must refuse V5, do not interpret or run it) |
+
+The negative variants were generated by straightforward source substitutions in an isolated scratch directory and never executed. Compile success here means **inventory success only**; no claim that a V5 ownership verifier exists or that these compiled variants were refused by such a verifier. No benchmark. Existing scalar ABI and opt-in ZGC managed-store proof are unchanged.
+
+Next bounded implementation should use the proven shape above with actual typed node checks (including ExprAscend/ExprMakeStruct, nested finalize body and finalList) and an independently tested abstract-state verifier, not hardcode the text output or fixture names as acceptance. Preserve all existing refusal gates until stock error/lifetime equivalence is established.

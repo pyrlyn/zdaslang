@@ -3,6 +3,9 @@
 #include "frontend_dispatch_v4.h"
 #include "daScript/daScript.h"
 #include "daScript/ast/ast_expressions.h"
+#include "daScript/ast/ast_const_visitor.h"
+#include <vector>
+#include <algorithm>
 #if defined(ZDAS_ENABLE_CONTEXT_DISPATCH)
 #include "daScript/simulate/aot_builtin_jit.h"
 #include "daScript/simulate/aot.h"
@@ -477,6 +480,121 @@ int compile_and_probe(const char *script, const char *const *names, uint32_t cou
     return ZDAS_FRONTEND_OK;
 }
 
+// Diagnostic inventory only. Do not use its text as a lowering input or as
+// evidence that an arbitrary node is supported. No Context or native callback.
+struct ManagedInventory final : ConstVisitor {
+    std::vector<const Function *> functions;
+    std::vector<const Variable *> variables;
+    std::vector<const Structure *> structures;
+    unsigned depth = 0;
+    unsigned nodes = 0;
+    bool bounded = true;
+    template<class T> unsigned id(std::vector<const T *> &items, const T *item) {
+        if (!item) return 0;
+        const auto where = std::find(items.begin(), items.end(), item);
+        if (where != items.end()) return unsigned(where - items.begin()) + 1;
+        if (items.size() >= 128) { bounded = false; return 0; }
+        items.push_back(item);
+        return unsigned(items.size());
+    }
+    void indent() const { std::printf("%*s", int(depth * 2), ""); }
+    void decl(const Function *fun) {
+        if (!fun) { std::printf(" fn=none"); return; }
+        std::printf(" fn=#%u %s::%s aot=%s builtin=%d generated=%d effects=%d mayRaise=%d",
+            id(functions,fun),fun->module ? fun->module->name.c_str() : "?",
+            fun->name.c_str(),fun->getAotBasicName().c_str(),fun->builtIn,fun->generated,
+            fun->hasObservableEffects(),fun->mayRaise());
+    }
+    void variable(const Variable *v) {
+        std::printf(" var=#%u %s type=%s inScope=%d generated=%d",
+            id(variables,v),v->name.c_str(),v->type ? v->type->describe().c_str() : "?",
+            v->inScope,v->generated);
+    }
+    void structure(const Structure *st) {
+        if (!st) return;
+        const auto n = id(structures,st);
+        std::printf(" struct=#%u %s size=%llu fields=%zu persistent=%d class=%d lambda=%d parent=%d",
+            n,st->name.c_str(),(unsigned long long)st->getSizeOf64(),st->fields.size(),
+            st->persistent,st->isClass,st->isLambda,st->parent != nullptr);
+    }
+    void preVisitLet(const ExprLet *, const Variable *v, bool) override {
+        indent(); std::printf("LET"); variable(v); std::printf("\n");
+    }
+    void preVisitBlockFinal(const ExprBlock *) override {
+        indent(); std::printf("FINAL_LIST\n");
+    }
+    void preVisitExpression(const Expression *e) override {
+        ++nodes;
+        indent(); std::printf("%s type=%s",e->__rtti,e->type ? e->type->describe().c_str() : "?");
+        if (exact(e,"ExprBlock")) {
+            const auto b=static_cast<const ExprBlock *>(e);
+            std::printf(" list=%zu final=%zu",b->list.size(),b->finalList.size());
+        } else if (exact(e,"ExprLet")) {
+            std::printf(" inScope=%d",static_cast<const ExprLet *>(e)->inScope);
+        } else if (exact(e,"ExprVar")) {
+            const auto v=static_cast<const ExprVar *>(e);
+            if(v->variable) variable(v->variable);
+            std::printf(" write=%d local=%d argument=%d r2v=%d",v->write,v->local,v->argument,v->r2v);
+        } else if (exact(e,"ExprNew")) {
+            const auto n=static_cast<const ExprNew *>(e);
+            std::printf(" initializer=%d stack=%d",n->initializer,n->allocate_on_stack);
+            decl(n->func); if(n->typeexpr) structure(n->typeexpr->structType);
+        } else if (exact(e,"ExprAscend")) {
+            const auto n=static_cast<const ExprAscend *>(e);
+            std::printf(" stack=%d",n->allocate_on_stack);
+        } else if (exact(e,"ExprMakeStruct")) {
+            const auto m=static_cast<const ExprMakeStruct *>(e);
+            decl(m->constructor);
+            if(m->makeType) structure(m->makeType->structType);
+            for(const auto &st:m->structs) for(const auto &f:*st)
+                std::printf(" init-field=%s flags=%u",f->name.c_str(),f->flags);
+        } else if (exact(e,"ExprField")) {
+            const auto f=static_cast<const ExprField *>(e);
+            std::printf(" field=%s index=%d write=%d r2v=%d",f->name.c_str(),f->fieldIndex,f->write,f->r2v);
+            if(f->fieldRef) { structure(f->fieldRef.owner); std::printf(" resolved-index=%d offset=%d",f->fieldRef.index,f->fieldRef->offset); }
+        } else if (exact(e,"ExprDelete")) {
+            const auto d=static_cast<const ExprDelete *>(e);
+            std::printf(" native=%d size-operand=%d",d->native,d->sizeexpr!=nullptr);
+        } else if (e->rtti_isCallFunc()) {
+            const auto c=static_cast<const ExprCallFunc *>(e); decl(c->func);
+        }
+        if (exact(e,"ExprConstUInt")) std::printf(" value=%s",e->describe().c_str());
+        std::printf("\n"); ++depth;
+    }
+    void visitExpression(const Expression *) override { --depth; }
+    bool run(const Function *root) {
+        id(functions,root);
+        for(size_t i=0;i<functions.size();++i) {
+            const Function *fn=functions[i];
+            std::printf("FUNCTION"); decl(fn); std::printf(" result=%s\n",fn->result->describe().c_str());
+            for(const auto &v:fn->arguments) { std::printf(" ARG"); variable(v); std::printf("\n"); }
+            if (!fn->builtIn && fn->body) fn->body->visit(*this);
+        }
+        for(size_t i=0;i<structures.size();++i) {
+            const Structure *st=structures[i];
+            std::printf("STRUCTURE"); structure(st); std::printf("\n");
+            for(const auto &f:st->fields)
+                std::printf(" FIELD %s type=%s offset=%d flags=%u initializer=%d annotations=%zu\n",f.name.c_str(),f.type->describe().c_str(),f.offset,f.flags,f.init!=nullptr,f.annotation.size());
+        }
+        std::printf("INVENTORY: %zu declarations, %zu variables, %zu structures, %u nodes, identity-bound=%d; no simulation/managed callback\n",functions.size(),variables.size(),structures.size(),nodes,bounded);
+        return bounded && depth==0;
+    }
+};
+
+int managed_inventory(const char *script, char *diag, size_t cap) {
+    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
+    const auto program=compileDaScript(script,access,logs,modules);
+    if(!program || program->failed()) {
+        diagnostic(diag,cap,program && !program->errors.empty()?program->errors[0].what.c_str():"compile failed");
+        return ZDAS_FRONTEND_COMPILE_FAILED;
+    }
+    auto fn=program->getThisModule()->findUniqueFunction("zdas_memory_checksum");
+    if(!fn) { diagnostic(diag,cap,"missing unique inventory root"); return ZDAS_FRONTEND_EXPORT_REFUSED; }
+    ManagedInventory inventory;
+    if(!inventory.run(fn)) { diagnostic(diag,cap,"inventory identity limit"); return ZDAS_FRONTEND_EXPORT_REFUSED; }
+    diagnostic(diag,cap,"diagnostic inventory only; managed export disabled"); return ZDAS_FRONTEND_OK;
+}
+
 int memory_probe(const char *script, bool persistent, char *diag, size_t cap) {
     TextWriter logs;
     ModuleGroup modules;
@@ -900,4 +1018,14 @@ extern "C" ZDAS_EXPORT int zdas_frontend_memory_probe_v1(const char *root, const
         diagnostic(diag, cap, "unexpected C++ memory host error");
         return ZDAS_FRONTEND_HOST_ERROR;
     }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_managed_inventory(const char *root, const char *script, char *diag, size_t cap) {
+    if(!root || !*root || !script || !*script || invoked.exchange(true)) {
+        diagnostic(diag,cap,"invalid/duplicate inventory invocation"); return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    try { setDasRoot(root); register_builtin_modules(); Module::Initialize(); Shutdown cleanup;
+        return managed_inventory(script,diag,cap);
+    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
+    catch(...) { diagnostic(diag,cap,"unexpected inventory host error"); return ZDAS_FRONTEND_HOST_ERROR; }
 }
