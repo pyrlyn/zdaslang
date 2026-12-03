@@ -67,6 +67,16 @@ int zdas_frontend_dispatch_bench_v4(const char *das_root, const char *script_pat
     zdas_dispatch_builder_v4 build, void *user, zdas_dispatch_summary_v4 *summary,
     zdas_dispatch_times_v4 *times, char *diagnostic, size_t diagnostic_size);
 
+/* Experimental trusted-source runner. Explicit named exports only, mixed
+ * eligible pair/loop ABI; main remains stock interpreted. No test oracle.
+ * caller_checks is 1 iff main completed successfully. Export-level
+ * fallback is explicit and only permitted for a pure supported scalar ABI;
+ * build failure never falls back. Native mappings outlive this call. */
+int zdas_frontend_run_v4(const char *das_root, const char *script_path,
+    uint32_t policy, const char *const *names, uint32_t name_count,
+    zdas_dispatch_builder_v4 build, void *user, zdas_dispatch_summary_v4 *summary,
+    char *diagnostic, size_t diagnostic_size);
+
 #ifdef __cplusplus
 }
 #endif

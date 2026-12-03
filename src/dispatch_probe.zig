@@ -117,6 +117,70 @@ fn build(user: ?*anyopaque, name: [*c]const u8, raw: [*c]const c.zdas_dispatch_u
     return 0;
 }
 
+fn validExportName(name: []const u8) bool {
+    if (name.len == 0 or !(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
+    for (name[1..]) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '_')) return false;
+    return true;
+}
+
+pub fn runCli(init: std.process.Init) !void {
+    const allocator = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(allocator);
+    if (args.len < 2 or !std.mem.eql(u8, args[1], "run")) {
+        std.debug.print("experimental: zdaslang run --jit=llvm|zjit --mode=strict|hybrid --das-root=PINNED_ROOT --export=NAME [--export=NAME ...] script.das\n", .{});
+        return error.ExpectedRun;
+    }
+    var provider: ?bool = null;
+    var mode: ?u32 = null;
+    var root: ?[*c]const u8 = null;
+    var script: ?[*c]const u8 = null;
+    var names: [8][*c]const u8 = undefined;
+    var count: usize = 0;
+    for (args[2..]) |arg| {
+        if (std.mem.startsWith(u8, arg, "--jit=")) {
+            if (provider != null) return error.DuplicateOption;
+            const value = arg["--jit=".len..];
+            provider = if (std.mem.eql(u8, value, "llvm")) false else if (std.mem.eql(u8, value, "zjit")) true else return error.UnknownProvider;
+        } else if (std.mem.startsWith(u8, arg, "--mode=")) {
+            if (mode != null) return error.DuplicateOption;
+            const value = arg["--mode=".len..];
+            mode = if (std.mem.eql(u8, value, "strict")) c.ZDAS_DISPATCH_STRICT else if (std.mem.eql(u8, value, "hybrid")) c.ZDAS_DISPATCH_HYBRID else return error.UnknownMode;
+        } else if (std.mem.startsWith(u8, arg, "--das-root=")) {
+            if (root != null or arg.len == "--das-root=".len) return error.InvalidRoot;
+            root = arg["--das-root=".len..].ptr;
+        } else if (std.mem.startsWith(u8, arg, "--export=")) {
+            const name = arg["--export=".len..];
+            if (count == names.len or !validExportName(name)) return error.InvalidExport;
+            for (names[0..count]) |prior| if (std.mem.eql(u8, std.mem.span(prior), name)) return error.DuplicateExport;
+            names[count] = name.ptr;
+            count += 1;
+        } else {
+            if (script != null or arg.len == 0 or arg[0] == '-') return error.UnknownArgument;
+            script = arg.ptr;
+        }
+    }
+    const use_zjit = provider orelse return error.MissingProvider;
+    if (use_zjit and !options.zjit_enabled) return error.ZjitNotBuilt;
+    if (root == null or script == null or count == 0) return error.MissingRootScriptExports;
+    if (!use_zjit and (llvm.LLVMInitializeNativeTarget() != 0 or llvm.LLVMInitializeNativeAsmPrinter() != 0)) return error.UnsupportedHost;
+    var state: State = .{ .allocator = allocator, .use_zjit = use_zjit, .fail_second = false };
+    var dispose_needed = true;
+    defer if (dispose_needed) state.deinit() catch {};
+    var summary: c.zdas_dispatch_summary_v4 = std.mem.zeroes(c.zdas_dispatch_summary_v4);
+    var diag: [1024]u8 = @splat(0);
+    const status = c.zdas_frontend_run_v4(root.?, script.?, mode orelse c.ZDAS_DISPATCH_STRICT, &names, @intCast(count), build, &state, &summary, &diag, diag.len);
+    // This accounting is execution/ownership evidence, not parity checks.
+    std.debug.print("ZDAS_RUN|{s}|status={d}|requested={d}|eligible={d}|fallback={d}|builds={d}|installed={d}|restored={d}|native_calls={d}|main_completed={d}\n", .{
+        if (use_zjit) "zjit" else "llvm", status, summary.requested, summary.eligible, summary.fallback, summary.build_calls, summary.installed, summary.restored, summary.wrapper_calls, summary.caller_checks,
+    });
+    std.debug.print("ZDAS_RUN_DIAGNOSTIC|{s}\n", .{std.mem.sliceTo(&diag, 0)});
+    if (summary.installed != summary.restored) return error.RestoreFailed;
+    dispose_needed = false;
+    try state.deinit();
+    if (status != c.ZDAS_FRONTEND_OK) return error.RunFailed;
+    if (summary.caller_checks != 1 or summary.eligible != state.owned or summary.installed != summary.eligible or summary.build_calls != state.calls or summary.requested != count or summary.eligible + summary.fallback != count) return error.InvalidRunAccounting;
+}
+
 pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const args = try init.minimal.args.toSlice(allocator);

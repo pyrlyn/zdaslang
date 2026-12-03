@@ -76,8 +76,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zdaslang-frontend-probe", .path = "src/frontend_probe.zig" },
             .{ .name = "zdaslang-loop-probe", .path = "src/loop_probe.zig" },
             .{ .name = "zdaslang-dispatch-probe", .path = "src/dispatch_probe.zig" },
+            .{ .name = "zdaslang", .path = "src/runner.zig" },
         }) |spec| {
-            if (std.mem.eql(u8, spec.name, "zdaslang-dispatch-probe") and !want_dispatch) continue;
+            if ((std.mem.eql(u8, spec.name, "zdaslang-dispatch-probe") or std.mem.eql(u8, spec.name, "zdaslang")) and !want_dispatch) continue;
             const frontend_probe = b.addExecutable(.{
                 .name = spec.name,
                 .root_module = b.createModule(.{
@@ -98,6 +99,7 @@ pub fn build(b: *std.Build) void {
             frontend_probe.root_module.addRPath(.{ .cwd_relative = frontend_dir });
             frontend_probe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
             b.installArtifact(frontend_probe);
+            if (std.mem.eql(u8, spec.name, "zdaslang")) b.step("runner", "Build only the experimental selected-export CLI").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
         }
     }
 

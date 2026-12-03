@@ -4,7 +4,7 @@ An independent experimental compiler backend for [Daslang (formerly daScript)](h
 
 The first goal is a measurable alternative JIT backend, with shared typed lowering and LLVM code generation. Native AOT is a conditional second goal: upstream already supports both C++ AOT and direct LLVM binary/object emission, so ZDaslang must demonstrate a real advantage before committing to replacing either. Evaluate [ZJIT](https://github.com/pyrlyn/zjit) as an optional fast baseline tier and [ZGC](https://github.com/pyrlyn/zgc) as a separately gated runtime experiment, not as mandatory replacements.
 
-**Status:** real source JIT scalar and branch slices verified. The pinned upstream compiler analyzes two V1 U32 functions, six [V2 conditional functions](docs/BRIDGE_V2.md), and two [V3 real benchmark range-loop functions](docs/BRIDGE_V3.md); Zig consumes their typed records and compares LLVM ORC native results with the upstream interpreter. The optional strict [ZJIT provider](docs/ZJIT_PROVIDER.md) also passes the same 548 stock-interpreter comparisons without native fallback. The [V4 Context installation experiment](docs/CONTEXT_DISPATCH.md) now verifies actual stock runtime dispatch, explicit hybrid fallback and restore-before-release for both providers; general concurrent/Release runtime integration remains pending. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
+**Status:** real source JIT scalar and branch slices verified. The pinned upstream compiler analyzes two V1 U32 functions, six [V2 conditional functions](docs/BRIDGE_V2.md), and two [V3 real benchmark range-loop functions](docs/BRIDGE_V3.md); Zig consumes their typed records and compares LLVM ORC native results with the upstream interpreter. The optional strict [ZJIT provider](docs/ZJIT_PROVIDER.md) also passes the same 680 stock-interpreter comparisons (including wrap/compare boundary loops) without native fallback. The [V4 Context installation experiment](docs/CONTEXT_DISPATCH.md) now verifies actual stock runtime dispatch, explicit hybrid fallback and restore-before-release for both providers; matching static Release integration is verified, general concurrent runtime remains pending. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
 
 ## Toolchain probe
 
@@ -32,8 +32,18 @@ Enable the pinned optional ZJIT comparator with `ZDAS_ZJIT_PROVIDER=true scripts
 
 ZDaslang is not affiliated with or endorsed by Gaijin Entertainment. Daslang is developed by Gaijin; its upstream code is BSD-3-Clause. Any later redistribution of upstream code must retain copyright, conditions and disclaimer; dependencies' own notices and licenses also apply. The licensing of new ZDaslang code remains an owner decision; this bootstrap does not relicense or vendor upstream code.
 
-Stock Release baseline plan and reproducible harness: [docs/STOCK_BENCHMARK.md](docs/STOCK_BENCHMARK.md). Three real stock Release trials passed interpreter, uncached LLVM JIT, direct LLVM executable/library and C++ standalone AOT checksums. Stock JIT emitter bootstrap is the first measured latency target. The [first own-vs-stock Release comparison](docs/OWN_RELEASE_BENCHMARK.md) verifies three paired runs on the exact two V3 kernels: much lower workload preparation/launch time, comparable LLVM warm-kernel performance, native ZJIT slower warm with extremely fast setup. Context ABI and AOT comparison remain pending.
+Stock Release baseline plan and reproducible harness: [docs/STOCK_BENCHMARK.md](docs/STOCK_BENCHMARK.md). Three real stock Release trials passed interpreter, uncached LLVM JIT, direct LLVM executable/library and C++ standalone AOT checksums. Stock JIT emitter bootstrap is the first measured latency target. The [first own-vs-stock Release comparison](docs/OWN_RELEASE_BENCHMARK.md) verifies three paired runs on the exact two V3 kernels: much lower workload preparation/launch time, comparable LLVM warm-kernel performance, native ZJIT slower warm with extremely fast setup. The [actual matched Release Context comparison](docs/CONTEXT_RELEASE_BENCHMARK.md) confirms lower uncached workload start time with both stock callers interpreted; no general warm-speed or AOT superiority claim.
 
 Actual stock Context checks: both native providers pass scalar/V2 hybrid install, native invoke, interpreted caller, unchanged CMRES sentinel and restore gates; both installed V3 benchmark loops pass the original interpreted `main` checksums. See [Context dispatch](docs/CONTEXT_DISPATCH.md). No Debug timing comparison.
 
 Optional ZGC managed lifetime proof: `zig build test-zgc-managed -j1 -Dzgc-managed-probe=true -Dllvm-config=/path/to/llvm-config` uses the exact pinned RC collector with leakcheck and validates 52 stock-equivalent checksums plus ownership refusals/cleanup. No raw stock pointers or allocator swap.
+
+## Experimental run command
+
+The [selected-export runner](docs/EXPERIMENTAL_RUNNER.md) builds against the pinned static Release adapter and provides an explicit narrow command:
+
+```sh
+zdaslang run --jit=zjit --mode=strict --das-root=/exact/pinned/daslang --export=sum_pair --export=choose_pair --export=roll_loop fixtures/runner_mixed.das
+```
+
+Use either LLVM or ZJIT; explicit strict/hybrid selection, actual stock interpreted main, restore-before-release. Trusted synchronous source and narrow pure exported scalar/branch/loop shapes only, no automatic tier selection, complete language support or managed ZGC execution.

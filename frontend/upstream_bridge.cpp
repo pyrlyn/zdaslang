@@ -1083,6 +1083,126 @@ int dispatch_probe(const char *script, uint32_t signature, uint32_t policy, cons
     }
     diagnostic(diag,cap,"OK"); return ZDAS_FRONTEND_OK;
 }
+// Explicit experimental runner, not a sandbox or automatic tier selector.
+// It reuses the same ABI/thunk/restore contract as the functional probe.
+// No fixture oracle, known export names, or hardcoded output expectations.
+int run_selected(const char *script,uint32_t policy,const char *const *names,uint32_t count,
+        zdas_dispatch_builder_v4 build,void *user,zdas_dispatch_summary_v4 &summary,char *diag,size_t cap) {
+    summary.requested=count;
+    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
+    const auto program=compileDaScript(script,access,logs,modules);
+    if(!program || program->failed()) {
+        if(program && !program->errors.empty()) {
+            const auto &err=program->errors[0];
+            if(diag && cap) std::snprintf(diag,cap,"source %u:%u: %s",unsigned(err.at.line),unsigned(err.at.column),err.what.c_str());
+        } else diagnostic(diag,cap,"upstream compilation failed");
+        return ZDAS_FRONTEND_COMPILE_FAILED;
+    }
+    if(program->options.getBoolOption("multiple_contexts",false) ||
+            program->options.getBoolOption("threadlock_context",false) ||
+            program->options.getBoolOption("solid_context",false)) {
+        diagnostic(diag,cap,"runner requires one synchronous patchable Context"); return ZDAS_FRONTEND_EXPORT_REFUSED;
+    }
+    auto mod=program->getThisModule();
+    const auto main_ast=mod->findUniqueFunction("main");
+    if(!main_ast || main_ast->module!=mod || !main_ast->exports || !main_ast->arguments.empty() || !main_ast->result || !main_ast->result->isVoid()) {
+        diagnostic(diag,cap,"requires unique exported main() : void"); return ZDAS_FRONTEND_EXPORT_REFUSED;
+    }
+    std::array<Exported,ZDAS_MAX_PARAMS_V1> scalar;
+    std::array<LoopExported,ZDAS_MAX_PARAMS_V1> loops;
+    std::array<DispatchItem,ZDAS_MAX_PARAMS_V1> items;
+    std::array<uint32_t,ZDAS_MAX_PARAMS_V1> sig{};
+    std::array<const Function*,ZDAS_MAX_PARAMS_V1> declarations{};
+    std::array<const char*,ZDAS_MAX_PARAMS_V1> reasons{};
+    const auto fail=[&](const char *why,int status=ZDAS_FRONTEND_INTERPRETER_FAILED) {
+        diagnostic(diag,cap,why); return status;
+    };
+    const auto named_fail=[&](uint32_t i,const char *why,int status) {
+        const auto f=declarations[i];
+        if(diag && cap) std::snprintf(diag,cap,"export %s at %u:%u: %s",names[i],
+            f?unsigned(f->at.line):0U,f?unsigned(f->at.column):0U,why?why:"unsupported");
+        return status;
+    };
+    for(uint32_t i=0;i<count;++i) {
+        if(std::strcmp(names[i],"main")==0) return named_fail(i,"main must remain interpreted",ZDAS_FRONTEND_EXPORT_REFUSED);
+        for(uint32_t j=0;j<i;++j) if(std::strcmp(names[i],names[j])==0)
+            return named_fail(i,"duplicate export",ZDAS_FRONTEND_BAD_ARGUMENT);
+        const auto fun=mod->findUniqueFunction(names[i]);
+        declarations[i]=fun;
+        if(!fun || fun->module!=mod || fun->name!=names[i] || !fun->exports ||
+                fun->builtIn || fun->generator || fun->lambda || fun->isClassMethod ||
+                fun->copyOnReturn || fun->moveOnReturn || fun->hasObservableEffects() || fun->mayRaise() ||
+                fun->arguments.size()!=2 || !uint_type(fun->arguments[0]->type) || !uint_type(fun->result))
+            return named_fail(i,"requires unique exported pure U32 pair or U32/I32 loop signature",ZDAS_FRONTEND_EXPORT_REFUSED);
+        if(uint_type(fun->arguments[1]->type)) sig[i]=ZDAS_DISPATCH_PAIR;
+        else if(int_type(fun->arguments[1]->type)) sig[i]=ZDAS_DISPATCH_LOOP;
+        else return named_fail(i,"unsupported second argument type",ZDAS_FRONTEND_EXPORT_REFUSED);
+        auto &item=items[i];
+        item.eligible=sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].build(fun,true) : loops[i].buildLoop(fun);
+        reasons[i]=item.eligible ? "eligible" : sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].reason : loops[i].reason;
+        if(item.eligible) ++summary.eligible;
+        else if(policy==ZDAS_DISPATCH_HYBRID) ++summary.fallback;
+        else return named_fail(i,reasons[i],ZDAS_FRONTEND_EXPORT_REFUSED);
+    }
+    // All AST eligibility is decided before simulation, provider creation,
+    // publication and main. Stock compilation/init is not a sandbox.
+    Context ctx(program->getContextStackSize());
+    if(!simulateProgram(program,ctx,logs)) return fail("stock simulation failed");
+    DispatchRestore guard{items,summary};
+    for(uint32_t i=0;i<count;++i) {
+        bool unique=false;
+        auto fn=ctx.findFunction(names[i],unique);
+        if(!unique || !interpretable(fn,modules,sig[i])) return named_fail(i,"actual SimFunction ABI/flags refused",ZDAS_FRONTEND_INTERPRETER_FAILED);
+        items[i].fn=fn; items[i].original=fn->code; items[i].flags=fn->flags;
+    }
+    bool unique=false;
+    auto main=ctx.findFunction("main",unique);
+    if(!unique || !main || !main->code || main->jit || main->aot || main->jitFunction ||
+            main->aotFunction || main->code->rtti_node_isJit() || main->builtin || main->pinvoke ||
+            main->cmres || main->wide || !verifyCall<void>(main->debugInfo,modules))
+        return fail("stock interpreted main ABI unavailable");
+    // Expose every selection decision, including all-hybrid fallback.
+    for(uint32_t i=0;i<count;++i)
+        std::fprintf(stderr,"ZDAS_RUN_EXPORT|%s|%s|%s\n",names[i],items[i].eligible?"native":"interpreter",reasons[i]?reasons[i]:"unsupported");
+    for(uint32_t i=0;i<count;++i) if(items[i].eligible) {
+        auto &item=items[i];
+        const bool pair=sig[i]==ZDAS_DISPATCH_PAIR;
+        const auto id=pair?scalar[i].snapshot.function_id:loops[i].loop_snapshot.function_id;
+        zdas_dispatch_unit_v4 unit{ZDAS_DISPATCH_V4,uint32_t(sizeof(zdas_dispatch_unit_v4)),sig[i],0,id,
+            pair?&scalar[i].snapshot:nullptr,pair?nullptr:&loops[i].loop_snapshot};
+        ++summary.build_calls;
+        if(build(user,names[i],&unit,&item.entry) || !native_entry_ok(item.entry,sig[i]))
+            return named_fail(i,"provider build/ABI failed; no fallback",ZDAS_FRONTEND_CONSUMER_FAILED);
+    }
+    for(uint32_t i=0;i<count;++i) if(items[i].eligible) {
+        auto &item=items[i];
+        const auto info=item.fn->getLineInfo();
+        if(!info) return named_fail(i,"missing stock line info",ZDAS_FRONTEND_INTERPRETER_FAILED);
+        dispatch_slots[i]={&ctx,item.fn,item.entry,sig[i],0,0};
+        if(!das_instrument_jit(reinterpret_cast<void*>(dispatch_thunks[i]),Func(item.fn),*info,ctx))
+            return named_fail(i,"stock JIT installation failed",ZDAS_FRONTEND_INTERPRETER_FAILED);
+        item.installed=true; ++summary.installed;
+        if(!item.fn->jit || item.fn->aot || item.fn->aotFunction ||
+                item.fn->jitFunction!=reinterpret_cast<void*>(dispatch_thunks[i]) ||
+                !item.fn->code->rtti_node_isJit() || !das_has_jit_fastpath(Func(item.fn)))
+            return named_fail(i,"stock JIT node/mirror not installed",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    }
+    ctx.evalWithCatch(main,nullptr);
+    const bool ok=!ctx.getException();
+    if(!ok) diagnostic(diag,cap,ctx.getException());
+    if(main->jit || main->jitFunction || main->code->rtti_node_isJit())
+        return fail("main unexpectedly native");
+    for(uint32_t i=0;i<count;++i) if(!items[i].eligible) {
+        const auto &item=items[i];
+        if(item.fn->code!=item.original || item.fn->flags!=item.flags || item.fn->jitFunction || das_has_jit_fastpath(Func(item.fn)))
+            return named_fail(i,"explicit interpreted fallback changed outside runner",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    }
+    if(!guard.restore() || summary.restored!=summary.installed) return fail("stock interpreter restore failed");
+    if(!ok) return ZDAS_FRONTEND_INTERPRETER_FAILED; // never replay main after effects
+    summary.caller_checks=1;
+    diagnostic(diag,cap,"OK"); return ZDAS_FRONTEND_OK;
+}
+
 #endif
 
 struct Shutdown {
@@ -1222,6 +1342,24 @@ extern "C" ZDAS_EXPORT int zdas_frontend_dispatch_bench_v4(const char *root,cons
         times->shutdown_ns=monotonic_ns()-shutdown_start; return status;
     } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
     catch(...) { diagnostic(diag,cap,"unexpected timed dispatch host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_run_v4(const char *root,const char *script,uint32_t policy,
+        const char *const *names,uint32_t count,zdas_dispatch_builder_v4 build,void *user,
+        zdas_dispatch_summary_v4 *summary,char *diag,size_t cap) {
+    if(!root || !*root || !script || !*script || !names || count==0 || count>ZDAS_MAX_PARAMS_V1 ||
+            policy>ZDAS_DISPATCH_HYBRID || !build || !summary) {
+        diagnostic(diag,cap,"invalid runner arguments"); return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    *summary={};
+    for(uint32_t i=0;i<count;++i) if(!names[i] || !*names[i]) {
+        diagnostic(diag,cap,"missing export name"); return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    if(invoked.exchange(true)) { diagnostic(diag,cap,"runner accepts one invocation per process"); return ZDAS_FRONTEND_BAD_ARGUMENT; }
+    try { setDasRoot(root); register_builtin_modules(); Module::Initialize(); Shutdown cleanup;
+        return run_selected(script,policy,names,count,build,user,*summary,diag,cap);
+    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
+    catch(...) { diagnostic(diag,cap,"unexpected runner host error"); return ZDAS_FRONTEND_HOST_ERROR; }
 }
 #endif
 
