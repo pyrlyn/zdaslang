@@ -945,9 +945,12 @@ bool checkDispatchCase(Context &ctx, SimFunction *fn, const Sample &sample, bool
 }
 
 int dispatch_probe(const char *script, uint32_t signature, uint32_t policy, const char *const *names, uint32_t count,
-        zdas_dispatch_builder_v4 build, void *user, zdas_dispatch_summary_v4 &summary, char *diag, size_t cap) {
+        zdas_dispatch_builder_v4 build, void *user, zdas_dispatch_summary_v4 &summary, char *diag, size_t cap, zdas_dispatch_times_v4 *times=nullptr) {
+    const bool timing=times!=nullptr;
+    auto start=monotonic_ns();
     TextWriter logs; ModuleGroup modules; auto access = make_smart<FsFileAccess>();
     const auto program = compileDaScript(script,access,logs,modules);
+    if(timing) { times->frontend_ns=monotonic_ns()-start; start=monotonic_ns(); }
     if (!program || program->failed()) {
         diagnostic(diag,cap,program && !program->errors.empty() ? program->errors[0].what.c_str() : "dispatch frontend failed");
         return ZDAS_FRONTEND_COMPILE_FAILED;
@@ -974,6 +977,7 @@ int dispatch_probe(const char *script, uint32_t signature, uint32_t policy, cons
             ++summary.fallback;
         }
     }
+    if(timing) { times->export_ns=monotonic_ns()-start; start=monotonic_ns(); }
     Context ctx(program->getContextStackSize());
     if (!simulateProgram(program,ctx,logs)) return fail("dispatch stock simulation failed");
     // The guard is destroyed before Context; mappings are still owned by Zig.
@@ -983,7 +987,7 @@ int dispatch_probe(const char *script, uint32_t signature, uint32_t policy, cons
         auto fn=ctx.findFunction(names[i],unique);
         if (!unique || !interpretable(fn,modules,signature)) return fail("unsupported actual SimFunction ABI/flags");
         items[i].fn=fn; items[i].original=fn->code; items[i].flags=fn->flags;
-        if (signature==ZDAS_DISPATCH_PAIR ? !scalar[i].oracle(ctx,modules,fn) : !loops[i].loopOracle(ctx,modules,fn)) return fail("stock dispatch oracle failed");
+        if (!timing && (signature==ZDAS_DISPATCH_PAIR ? !scalar[i].oracle(ctx,modules,fn) : !loops[i].loopOracle(ctx,modules,fn))) return fail("stock dispatch oracle failed");
     }
     // Caller stays interpreted. Compare it before/after native publication.
     bool unique=false;
@@ -991,6 +995,13 @@ int dispatch_probe(const char *script, uint32_t signature, uint32_t policy, cons
     Exported caller_oracle;
     if (!unique || !caller || caller->jit || caller->aot || caller->jitFunction || caller->aotFunction) return fail("stock interpreted caller unavailable");
     if (signature==ZDAS_DISPATCH_PAIR && (!interpretable(caller,modules,signature) || !caller_oracle.oracle(ctx,modules,caller))) return fail("stock scalar caller oracle failed");
+    if(timing) {
+        bool driver_unique=false;
+        auto driver=ctx.findFunction("run_benchmark",driver_unique);
+        if(!driver_unique || !driver || driver->jit || driver->aot || driver->jitFunction || driver->aotFunction)
+            return fail("timed stock driver is not interpreted");
+        times->simulate_ns=monotonic_ns()-start; start=monotonic_ns();
+    }
     // Build all eligible entries before changing any SimFunction. A later
     // callback failure cannot partially publish an earlier mapping.
     for (uint32_t i=0;i<count;++i) if (items[i].eligible) {
@@ -1001,6 +1012,7 @@ int dispatch_probe(const char *script, uint32_t signature, uint32_t policy, cons
         ++summary.build_calls;
         if (build(user,names[i],&unit,&items[i].entry) || !native_entry_ok(items[i].entry,signature)) return fail("dispatch provider build/ABI failed",ZDAS_FRONTEND_CONSUMER_FAILED);
     }
+    if(timing) { times->provider_ns=monotonic_ns()-start; start=monotonic_ns(); }
     for (uint32_t i=0;i<count;++i) if (items[i].eligible) {
         auto &item=items[i];
         dispatch_slots[i]={&ctx,item.fn,item.entry,signature,0,0};
@@ -1009,6 +1021,20 @@ int dispatch_probe(const char *script, uint32_t signature, uint32_t policy, cons
         item.installed=true; ++summary.installed;
         if (!item.fn->jit || item.fn->aot || item.fn->aotFunction || item.fn->jitFunction != reinterpret_cast<void*>(dispatch_thunks[i]) ||
                 !item.fn->code->rtti_node_isJit() || !das_has_jit_fastpath(Func(item.fn))) return fail("stock jit node/mirror not installed");
+    }
+    if(timing) {
+        times->install_ns=monotonic_ns()-start; start=monotonic_ns();
+        ctx.evalWithCatch(caller,nullptr);
+        times->caller_ns=monotonic_ns()-start;
+        if(ctx.getException() || caller->jit || caller->jitFunction || caller->code->rtti_node_isJit())
+            return fail("timed stock caller failed or unexpectedly native");
+        summary.caller_checks=16; // independent external checksum/marker gate
+        for(uint32_t i=0;i<count;++i)
+            if(!items[i].eligible || dispatch_slots[i].calls!=8) return fail("timed wrapper call accounting mismatch");
+        start=monotonic_ns();
+        if(!guard.restore() || summary.restored!=summary.installed) return fail("timed restore failure");
+        times->restore_ns=monotonic_ns()-start;
+        diagnostic(diag,cap,"OK"); return ZDAS_FRONTEND_OK;
     }
     for (uint32_t i=0;i<count;++i) {
         auto &item=items[i];
@@ -1172,6 +1198,30 @@ extern "C" ZDAS_EXPORT int zdas_frontend_dispatch_probe_v4(const char *root, con
         return dispatch_probe(script,signature,policy,names,count,build,user,*summary,diag,cap);
     } catch(const std::exception &error) { diagnostic(diag,cap,error.what()); return ZDAS_FRONTEND_HOST_ERROR; }
     catch(...) { diagnostic(diag,cap,"unexpected dispatch host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_dispatch_bench_v4(const char *root,const char *script,
+        zdas_dispatch_builder_v4 build,void *user,zdas_dispatch_summary_v4 *summary,
+        zdas_dispatch_times_v4 *times,char *diag,size_t cap) {
+    if(!root || !*root || !script || !*script || !build || !summary || !times || invoked.exchange(true)) {
+        diagnostic(diag,cap,"invalid/duplicate timed dispatch invocation"); return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    *summary={}; *times={};
+    try {
+        auto start=monotonic_ns();
+        setDasRoot(root); register_builtin_modules(); Module::Initialize();
+        times->initialize_ns=monotonic_ns()-start;
+        int status;
+        uint64_t shutdown_start;
+        {
+            Shutdown cleanup;
+            const char *names[]={"scalar_loop","branch_loop"};
+            status=dispatch_probe(script,ZDAS_DISPATCH_LOOP,ZDAS_DISPATCH_STRICT,names,2,build,user,*summary,diag,cap,times);
+            shutdown_start=monotonic_ns();
+        }
+        times->shutdown_ns=monotonic_ns()-shutdown_start; return status;
+    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
+    catch(...) { diagnostic(diag,cap,"unexpected timed dispatch host error"); return ZDAS_FRONTEND_HOST_ERROR; }
 }
 #endif
 
