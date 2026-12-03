@@ -50,6 +50,7 @@ done
 
 "$out/install/bin/zdaslang-loop-probe" valid "$upstream" "$root/benchmarks/scalar_branch.das"
 "$out/install/bin/zdaslang-loop-probe" mask-boundary "$upstream" "$root/fixtures/loop_mask_boundary.das"
+"$out/install/bin/zdaslang-loop-probe" constant-cap "$upstream" "$root/fixtures/loop_constant_cap.das"
 for mode in unsigned_bound nonzero_range arbitrary_signed_cast other_local effect_loop; do
     "$out/install/bin/zdaslang-loop-probe" "$mode" "$upstream" "$root/fixtures/loop_refused.das"
 done

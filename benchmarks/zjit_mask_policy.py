@@ -26,6 +26,7 @@ def main():
     for name in ("upstream", "binary", "adapter", "llvm-mc", "out"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--trials", type=int, default=3)
+    p.add_argument("--experiment", choices=("mask", "hoist"), default="mask")
     args = p.parse_args()
     if not 3 <= args.trials <= 10:
         p.error("3..10 trials")
@@ -42,9 +43,9 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("DAS_")}
     env["DAS_JOBQUE_THREADS"] = "2"
     out.mkdir(exist_ok=False)
-    lanes = ("every-op", "observation-only")
+    lanes = ("every-op", "observation-only") if args.experiment == "mask" else ("observation-only", "observation-hoisted")
     report = {"pin": PIN, "platform": platform.platform(), "binary_sha256": digest(binary),
-              "binary_bytes": binary.stat().st_size, "adapter_sha256": digest(adapter),
+              "experiment": args.experiment, "binary_bytes": binary.stat().st_size, "adapter_sha256": digest(adapter),
               "fixture_sha256": digest(source), "linkage": linkage, "trials": args.trials,
               "scope": "same executable, same analyzed kernel/ABI, fresh process, alternating order; no OS cache flush; dump runs separate",
               "start_load": os.getloadavg(), "runs": [], "machine_code": {}}

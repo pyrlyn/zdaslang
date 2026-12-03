@@ -142,10 +142,9 @@ fn runLlvm(state: *State) !void {
     try orcError(llvm.LLVMOrcDisposeLLJIT(jit));
 }
 fn runZjit(state: *State, mode: []const u8) !void {
-    const baseline = std.mem.eql(u8, mode, "every-op") or std.mem.eql(u8, mode, "dump-every-op");
     const dumping = std.mem.startsWith(u8, mode, "dump-");
-    if (!baseline and !std.mem.eql(u8, mode, "observation-only") and !std.mem.eql(u8, mode, "dump-observation-only")) return error.UnknownMaskPolicy;
-    const policy: zjit.MaskPolicy = if (baseline) .every_op else .observation_only;
+    const label = if (dumping) mode[5..] else mode;
+    const policy: zjit.MaskPolicy = if (std.mem.eql(u8, label, "every-op")) .every_op else if (std.mem.eql(u8, label, "observation-only")) .observation_only else if (std.mem.eql(u8, label, "observation-hoisted")) .observation_hoisted else return error.UnknownMaskPolicy;
     const start = now();
     const scalar = try zjit.compileLoopWithPolicy(state.allocator, &state.slots[0].?, policy);
     defer scalar.deinit();

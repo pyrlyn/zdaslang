@@ -1,6 +1,7 @@
 //! V3 functional proof against the original pinned Program. No timing or
 //! Context installation claim; public U32/I32 ABI is explicit.
 const std = @import("std");
+const builtin = @import("builtin");
 const llvm = @import("llvm_c");
 const c = @import("bridge_c");
 const bridge_loop = @import("bridge_loop.zig");
@@ -14,6 +15,7 @@ const State = struct {
     checks: usize = 0,
     zjit_checks: usize = 0,
     mask_boundary: bool = false,
+    constant_cap: bool = false,
 };
 
 fn checkOrc(err: llvm.LLVMErrorRef) !void {
@@ -79,7 +81,7 @@ fn buildModule(allocator: std.mem.Allocator, jit: llvm.LLVMOrcLLJITRef, ctx: llv
     return mod;
 }
 
-fn oracle(name: []const u8, seed: u32, n: i32, mask_boundary: bool) !u32 {
+fn oracle(name: []const u8, seed: u32, n: i32, mask_boundary: bool, constant_cap: bool) !u32 {
     const scalar = std.mem.eql(u8, name, "scalar_loop");
     if (!scalar and !std.mem.eql(u8, name, "branch_loop")) return error.UnknownFixture;
     // The independent fixture oracle bounds test work, not compiled semantics.
@@ -88,6 +90,10 @@ fn oracle(name: []const u8, seed: u32, n: i32, mask_boundary: bool) !u32 {
     var acc = seed;
     for (0..@as(usize, @intCast(n))) |i| {
         const index: u32 = @intCast(i);
+        if (constant_cap and scalar) {
+            acc = ((((acc *% 123456789) +% 987654321) *% 3123456789) +% 3987654321) *% 2654435761 +% index;
+            continue;
+        }
         if (mask_boundary) {
             acc = if (scalar) ((acc -% 0xffffffff) *% 0xfffffffb) +% index else if ((acc *% 0xfffffffb) +% index < index -% 0x80000000) ((acc -% index) *% 22695477) +% 1 else ((acc +% index) *% 1664525) +% 1013904223;
             continue;
@@ -121,7 +127,7 @@ fn compare(state: *State, name: []const u8, raw: *const c.zdas_loop_v3, cases: [
     var negatives: usize = 0;
     var long_cases: usize = 0;
     for (cases) |sample| {
-        const expected = try oracle(name, sample.seed, sample.n, state.mask_boundary);
+        const expected = try oracle(name, sample.seed, sample.n, state.mask_boundary, state.constant_cap);
         if (sample.n <= 0) negatives += 1;
         if (sample.n == 100000) long_cases += 1;
         const native = call(sample.seed, sample.n);
@@ -132,17 +138,28 @@ fn compare(state: *State, name: []const u8, raw: *const c.zdas_loop_v3, cases: [
     }
     if (negatives != 28 or long_cases != 10) return error.IncompleteLoopFixture;
     if (options.zjit_enabled) {
-        const native = try zjit.compileLoop(state.allocator, &loop);
+        const native = try zjit.compileLoopWithPolicy(state.allocator, &loop, .observation_only);
         defer native.deinit();
         const baseline = try zjit.compileLoopWithPolicy(state.allocator, &loop, .every_op);
         defer baseline.deinit();
+        const hoisted: ?zjit.LoopExecutable = if (builtin.cpu.arch == .aarch64) try zjit.compileLoopWithPolicy(state.allocator, &loop, .observation_hoisted) else null;
+        defer if (hoisted) |item| item.deinit();
         for (cases) |sample| {
             const optimized_value = try native.eval(sample.seed, sample.n);
             const baseline_value = try baseline.eval(sample.seed, sample.n);
             if (optimized_value != sample.result or baseline_value != sample.result) return error.ZjitLoopParityMismatch;
+            if (hoisted) |item| {
+                if (try item.eval(sample.seed, sample.n) != sample.result) return error.ZjitHoistParityMismatch;
+            }
+        }
+        if (state.constant_cap and scalar and hoisted != null) {
+            // Five unique extra literals exceed the cap: exact old code, no partial preheader.
+            const a = native.native;
+            const b = hoisted.?.native;
+            if (a.code_bytes != b.code_bytes or !std.mem.eql(u8, a.mapping.mem[0..a.code_bytes], b.mapping.mem[0..b.code_bytes])) return error.ConstantCapDidNotPreserveBaseline;
         }
         state.zjit_checks += cases.len;
-        std.debug.print("{s}: ZJIT {d}->{d} bytes, both mask policies {d} interpreter/independent-oracle checks (PASS)\n", .{ name, baseline.native.code_bytes, native.native.code_bytes, cases.len });
+        std.debug.print("{s}: ZJIT eager/observed/hoisted {d}/{d}/{d} bytes, policies {d} interpreter/independent-oracle checks (PASS)\n", .{ name, baseline.native.code_bytes, native.native.code_bytes, if (hoisted) |h| h.native.code_bytes else 0, cases.len });
     }
     state.consumed += 1;
     state.checks += cases.len;
@@ -164,13 +181,14 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(allocator);
     if (args.len != 4) return error.ExpectedModeRootScript;
     const mask_boundary = std.mem.eql(u8, args[1], "mask-boundary");
-    const valid = std.mem.eql(u8, args[1], "valid") or mask_boundary;
+    const constant_cap = std.mem.eql(u8, args[1], "constant-cap");
+    const valid = std.mem.eql(u8, args[1], "valid") or mask_boundary or constant_cap;
     if (llvm.LLVMInitializeNativeTarget() != 0 or llvm.LLVMInitializeNativeAsmPrinter() != 0) return error.UnsupportedHost;
     const valid_names = [_][*c]const u8{ "scalar_loop", "branch_loop" };
     const refused_names = [_][*c]const u8{ "supported_loop", args[1].ptr };
     if (!valid and !(std.mem.eql(u8, args[1], "unsigned_bound") or std.mem.eql(u8, args[1], "nonzero_range") or std.mem.eql(u8, args[1], "arbitrary_signed_cast") or std.mem.eql(u8, args[1], "other_local") or std.mem.eql(u8, args[1], "effect_loop"))) return error.UnknownMode;
     const names = if (valid) &valid_names else &refused_names;
-    var state: State = .{ .allocator = allocator, .mask_boundary = mask_boundary };
+    var state: State = .{ .allocator = allocator, .mask_boundary = mask_boundary, .constant_cap = constant_cap };
     var diagnostic: [1024]u8 = @splat(0);
     const status = c.zdas_frontend_loop_probe_v3(args[2].ptr, args[3].ptr, names.ptr, @intCast(names.len), consume, &state, &diagnostic, diagnostic.len);
     std.debug.print("V3 frontend status {d}: {s}\n", .{ status, std.mem.sliceTo(&diagnostic, 0) });
