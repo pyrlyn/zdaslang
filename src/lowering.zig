@@ -7,6 +7,7 @@ const bridge_loop = @import("bridge_loop.zig");
 fn llvmType(ctx: llvm.LLVMContextRef, ty: bridge.Type) llvm.LLVMTypeRef {
     return switch (ty) {
         .u32, .i32 => llvm.LLVMInt32TypeInContext(ctx),
+        .f32 => llvm.LLVMFloatTypeInContext(ctx),
         .boolean => llvm.LLVMInt1TypeInContext(ctx),
     };
 }
@@ -31,12 +32,24 @@ fn emitRange(ctx: llvm.LLVMContextRef, builder: llvm.LLVMBuilderRef, fn_value: l
     for (function.nodes[start..end], start..) |node, i| {
         values[i] = switch (node.op) {
             .param => if (virtual_params) |params| params[node.lhs] else llvm.LLVMGetParam(fn_value, node.lhs),
-            .constant => llvm.LLVMConstInt(llvmType(ctx, node.ty), node.immediate, 0),
+            .constant => if (node.ty == .f32) llvm.LLVMConstBitCast(llvm.LLVMConstInt(llvm.LLVMInt32TypeInContext(ctx), node.immediate, 0), llvmType(ctx, node.ty)) else llvm.LLVMConstInt(llvmType(ctx, node.ty), node.immediate, 0),
             .add_wrap => llvm.LLVMBuildAdd(builder, values[node.lhs], values[node.rhs], "add"),
             .sub_wrap => llvm.LLVMBuildSub(builder, values[node.lhs], values[node.rhs], "sub"),
             .mul_wrap => llvm.LLVMBuildMul(builder, values[node.lhs], values[node.rhs], "mul"),
             .cmp_ult, .cmp_ule, .cmp_ugt, .cmp_uge, .cmp_slt, .cmp_sle, .cmp_sgt, .cmp_sge, .cmp_eq, .cmp_ne => llvm.LLVMBuildICmp(builder, comparison(node.op), values[node.lhs], values[node.rhs], "cond"),
-            .if_u32, .if_i32 => unreachable, // handled as control flow, never eager value selection
+            .fadd => llvm.LLVMBuildFAdd(builder, values[node.lhs], values[node.rhs], "fadd"),
+            .fsub => llvm.LLVMBuildFSub(builder, values[node.lhs], values[node.rhs], "fsub"),
+            .fmul => llvm.LLVMBuildFMul(builder, values[node.lhs], values[node.rhs], "fmul"),
+            .fcmp_oeq, .fcmp_une, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge => llvm.LLVMBuildFCmp(builder, switch (node.op) {
+                .fcmp_oeq => llvm.LLVMRealOEQ,
+                .fcmp_une => llvm.LLVMRealUNE,
+                .fcmp_olt => llvm.LLVMRealOLT,
+                .fcmp_ole => llvm.LLVMRealOLE,
+                .fcmp_ogt => llvm.LLVMRealOGT,
+                .fcmp_oge => llvm.LLVMRealOGE,
+                else => unreachable,
+            }, values[node.lhs], values[node.rhs], "fcond"),
+            .if_u32, .if_i32, .if_f32 => unreachable, // handled as control flow, never eager value selection
         };
     }
 }

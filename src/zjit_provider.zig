@@ -159,6 +159,87 @@ fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func) !Executable {
     return .{ .mapping = mapping, .code_bytes = size };
 }
 
+fn emitFloatRange(f: *jit.ir.Func, block: u32, values: []jit.ir.VReg, function: *const bridge.Function, start: usize, end: usize) !void {
+    for (function.nodes[start..end], start..) |node, i| {
+        if (node.ty != .f32) return error.UnsupportedType;
+        switch (node.op) {
+            .param => values[i] = @intCast(node.lhs),
+            .constant => {
+                const dst = f.newVReg();
+                try f.emit(block, .{ .fconst = .{ .dst = dst, .ty = .f32, .bits = node.immediate } });
+                values[i] = dst;
+            },
+            .fadd, .fsub, .fmul => {
+                const dst = f.newVReg();
+                const op: jit.ir.TArith = switch (node.op) {
+                    .fadd => .add,
+                    .fsub => .sub,
+                    .fmul => .mul,
+                    else => unreachable,
+                };
+                try f.emit(block, .{ .typed = .{ .op = op, .ty = .f32, .dst = dst, .a = values[node.lhs], .b = values[node.rhs] } });
+                values[i] = dst;
+            },
+            else => return error.UnsupportedOperation,
+        }
+    }
+}
+pub fn compileFloatPair(allocator: std.mem.Allocator, function: *const bridge.Function) !Executable {
+    if (function.version != 7 or function.parameters.len != 2 or function.parameters[0] != .f32 or function.parameters[1] != .f32 or function.result != .f32) return error.UnsupportedSignature;
+    if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
+    var f = jit.ir.Func.init(allocator);
+    defer f.deinit();
+    f.name = "zdas_scalar_f32_pair";
+    f.params = 2;
+    f.num_vregs = 2;
+    f.param_types = &.{ .f32, .f32 };
+    f.ret_ty = .f32;
+    const entry = try f.addBlock("entry");
+    const values = try allocator.alloc(jit.ir.VReg, function.nodes.len);
+    defer allocator.free(values);
+    const root = function.nodes[function.return_node];
+    if (root.op == .if_f32) {
+        const cmp = function.nodes[root.lhs];
+        try emitFloatRange(&f, entry, values, function, 0, root.lhs);
+        const dst = f.newVReg();
+        const pred: jit.ir.FCond = switch (cmp.op) {
+            .fcmp_oeq => .eq,
+            .fcmp_une => .ne,
+            .fcmp_olt => .lt,
+            .fcmp_ole => .le,
+            .fcmp_ogt => .gt,
+            .fcmp_oge => .ge,
+            else => return error.UnsupportedOperation,
+        };
+        try f.emit(entry, .{ .fcmp = .{ .cond = pred, .ty = .f32, .dst = dst, .a = values[cmp.lhs], .b = values[cmp.rhs] } });
+        const zero = f.newVReg();
+        try f.emit(entry, .{ .@"const" = .{ .dst = zero, .imm = 0 } });
+        const yes = try f.addBlock("yes");
+        const no = try f.addBlock("no");
+        try f.emit(entry, .{ .cbr = .{ .cond = .ne, .a = dst, .b = zero, .then = yes, .@"else" = no } });
+        try emitFloatRange(&f, yes, values, function, root.lhs + 1, root.rhs + 1);
+        try f.emit(yes, .{ .ret = values[root.rhs] });
+        try emitFloatRange(&f, no, values, function, root.rhs + 1, root.immediate + 1);
+        try f.emit(no, .{ .ret = values[root.immediate] });
+    } else {
+        try emitFloatRange(&f, entry, values, function, 0, function.nodes.len);
+        try f.emit(entry, .{ .ret = values[function.return_node] });
+    }
+    const types = try f.verifyTypeCheck(allocator);
+    defer allocator.free(types);
+    if (f.isIntOnly()) return error.UnsupportedNativeIr;
+    var buffer = jit.CodeBuffer.init(allocator);
+    defer buffer.deinit();
+    switch (builtin.cpu.arch) {
+        .aarch64 => _ = try jit.aarch64_compiler.compile(allocator, &f, &buffer, .{}),
+        .x86_64 => _ = try jit.x86_64_compiler.compile(allocator, &f, &buffer, .{}),
+        else => return error.UnsupportedHost,
+    }
+    const size = buffer.code().len;
+    if (size == 0) return error.EmptyNativeCode;
+    return .{ .mapping = try jit.JitRuntime.add(&buffer), .code_bytes = size };
+}
+
 fn comparison(op: bridge.Op) jit.ir.CondCode {
     return switch (op) {
         .cmp_ult => .ult,

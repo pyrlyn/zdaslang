@@ -1,10 +1,10 @@
 # F32 feasibility: strict native arithmetic and predicates
 
-Status: **provider prerequisite only**, not V7 source lowering or runner coverage.
+Historical prerequisite (subsequently followed by [actual V7 source + Context coverage](BRIDGE_V7.md)): **provider-only** results below, not V7 source lowering or runner coverage.
 The checked-in `float_semantics.das` is genuine Daslang source interpreted
 by the pinned Release frontend/runtime, and the two providers independently
 compile hand-authored typed IR with the same operation shapes. Neither native
-provider receives analyzed AST yet. The main runner continues to refuse float
+provider receives analyzed AST yet. At the time of this probe the main runner refused float
 exports. No AOT changes.
 
 ## Pinned contracts and boundaries
