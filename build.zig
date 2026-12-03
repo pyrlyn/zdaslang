@@ -79,6 +79,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zdaslang", .path = "src/runner.zig" },
             .{ .name = "zdaslang-signed-probe", .path = "src/signed_probe.zig" },
             .{ .name = "zdaslang-float-probe", .path = "src/float_probe.zig" },
+            .{ .name = "zdaslang-double-probe", .path = "src/float_probe.zig" },
         }) |spec| {
             if ((std.mem.eql(u8, spec.name, "zdaslang-dispatch-probe") or std.mem.eql(u8, spec.name, "zdaslang")) and !want_dispatch) continue;
             const frontend_probe = b.addExecutable(.{
@@ -93,6 +94,12 @@ pub fn build(b: *std.Build) void {
             frontend_probe.root_module.addImport("llvm_c", bindings.createModule());
             frontend_probe.root_module.addImport("bridge_c", bridge_c.createModule());
             frontend_probe.root_module.addOptions("provider_options", provider_options);
+            if (std.mem.eql(u8, spec.path, "src/float_probe.zig")) {
+                const fp_config = b.addOptions();
+                fp_config.addOption(bool, "double", std.mem.eql(u8, spec.name, "zdaslang-double-probe"));
+                frontend_probe.root_module.addOptions("float_options", fp_config);
+            }
+
             if (zjit_module) |native| frontend_probe.root_module.addImport("pyrlyn_jit", native);
             frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
             frontend_probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
@@ -102,6 +109,7 @@ pub fn build(b: *std.Build) void {
             frontend_probe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
             b.installArtifact(frontend_probe);
             if (std.mem.eql(u8, spec.name, "zdaslang")) b.step("runner", "Build only the experimental selected-export CLI").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
+            if (std.mem.eql(u8, spec.name, "zdaslang-double-probe")) b.step("double-probe", "Build typed F64 source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
             if (std.mem.eql(u8, spec.name, "zdaslang-float-probe")) b.step("float-probe", "Build typed F32 source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
             if (std.mem.eql(u8, spec.name, "zdaslang-signed-probe")) b.step("signed-probe", "Build only signed source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
         }

@@ -3,6 +3,7 @@
 #include "frontend_dispatch_v4.h"
 #include "frontend_signed_v6.h"
 #include "frontend_float_v7.h"
+#include "frontend_double_v8.h"
 #include "bridge_managed_v5.h"
 #include "daScript/daScript.h"
 #include "daScript/ast/ast_expressions.h"
@@ -57,6 +58,14 @@ bool float_type(const TypeDecl *type, bool allow_lvalue = false) {
 }
 uint32_t raw_float(float x) { uint32_t u; std::memcpy(&u,&x,4); return u; }
 float from_float_bits(uint32_t u) { float x; std::memcpy(&x,&u,4); return x; }
+
+bool double_type(const TypeDecl *type, bool allow_lvalue = false) {
+    return type && type->isSimpleType(Type::tDouble) && !type->isRefType() &&
+        (allow_lvalue || !type->ref) && !type->temporary &&
+        type->getSizeOf64() == sizeof(double) && type->getAlignOf() == alignof(double);
+}
+uint64_t raw_double(double x) { uint64_t u; std::memcpy(&u,&x,8); return u; }
+double from_double_bits(uint64_t u) { double x; std::memcpy(&x,&u,8); return x; }
 
 bool bool_type(const TypeDecl *type) {
     return type && type->isSimpleType(Type::tBool) && !type->isRefType() &&
@@ -412,22 +421,41 @@ int compile_signed_probe(const char *script,const char *const *names,uint32_t co
     diagnostic(diag,cap,"OK");return ZDAS_FRONTEND_OK;
 }
 
-struct FloatExported : Exported {
-    std::array<zdas_eval_pair_f32_v7,ZDAS_FLOAT_CASES_V7> float_cases{};
+template<class FP> struct FpExported : Exported {
+    static constexpr bool is32 = std::is_same_v<FP,float>;
+    using Bits = std::conditional_t<is32,uint32_t,uint64_t>;
+    using Case = std::conditional_t<is32,zdas_eval_pair_f32_v7,zdas_eval_pair_f64_v8>;
+    static constexpr uint32_t type_tag = is32?ZDAS_TYPE_F32:ZDAS_TYPE_F64;
+    static constexpr uint32_t version = is32?ZDAS_BRIDGE_V7:ZDAS_BRIDGE_V8;
+    static constexpr uint32_t const_op = is32?ZDAS_OP_CONST_F32:ZDAS_OP_CONST_F64;
+    static constexpr uint32_t if_op = is32?ZDAS_OP_IF_F32:ZDAS_OP_IF_F64;
+    static bool fp_type(const TypeDecl *t,bool allow=false) {
+        if constexpr(is32) return float_type(t,allow);
+        else return double_type(t,allow);
+    }
+    static Bits bits(FP v) {
+        if constexpr(is32) return raw_float(v);
+        else return raw_double(v);
+    }
+    static FP from_bits(Bits u) {
+        if constexpr(is32) return from_float_bits(u);
+        else return from_double_bits(u);
+    }
+    std::array<Case,256> float_cases{};
     bool param(const Function *fn,const ExprVar *v,uint32_t &id) {
-        if(!float_type(v->type,true) || !v->argument || v->local || v->block ||
+        if(!fp_type(v->type,true) || !v->argument || v->local || v->block ||
                 v->write || v->underClone || v->argumentIndex<0) return reject("not a plain float argument read");
         const auto idx=uint32_t(v->argumentIndex);
-        if(idx>=fn->arguments.size() || v->variable!=fn->arguments[idx] || !float_type(fn->arguments[idx]->type))
+        if(idx>=fn->arguments.size() || v->variable!=fn->arguments[idx] || !fp_type(fn->arguments[idx]->type))
             return reject("float argument identity/type mismatch");
-        return append(v,ZDAS_OP_PARAM,idx,0,0,id,ZDAS_TYPE_F32);
+        return append(v,ZDAS_OP_PARAM,idx,0,0,id,type_tag);
     }
     static uint32_t op(const ExprOp2 *expr,bool comparison) {
         const auto fn=expr->func;
         if(!fn || fn->module!=Module::require("$") || !fn->builtIn || !fn->policyBased ||
                 fn->callBased || fn->interopFn || fn->hasObservableEffects() || fn->mayRaise() ||
-                fn->arguments.size()!=2 || (comparison?!bool_type(fn->result):!float_type(fn->result)) ||
-                !float_type(fn->arguments[0]->type) || !float_type(fn->arguments[1]->type) || expr->op!=fn->name) return 0;
+                fn->arguments.size()!=2 || (comparison?!bool_type(fn->result):!fp_type(fn->result)) ||
+                !fp_type(fn->arguments[0]->type) || !fp_type(fn->arguments[1]->type) || expr->op!=fn->name) return 0;
         const auto name=fn->getAotBasicName();
         if(!comparison) {
             if(expr->op=="+" && name=="Add")return ZDAS_OP_FADD;
@@ -450,21 +478,24 @@ struct FloatExported : Exported {
             if(e->type && e->type->ref && !v->r2v) return reject("unconverted float lvalue");
             return param(fn,v,id);
         }
-        if(!float_type(e->type)) return reject("expression is not F32 by value");
+        if(!fp_type(e->type)) return reject("expression is not required FP type by value");
         if(exact(e,"ExprRef2Value")) {
             const auto v=static_cast<const ExprRef2Value *>(e);
             if(!exact(v->subexpr,"ExprVar")) return reject("float non-argument reference");
             return param(fn,static_cast<const ExprVar *>(v->subexpr),id);
         }
-        if(exact(e,"ExprConstFloat"))
-            return append(e,ZDAS_OP_CONST_F32,0,0,raw_float(static_cast<const ExprConstFloat *>(e)->getValue()),id,ZDAS_TYPE_F32);
+        if constexpr(is32) {
+            if(exact(e,"ExprConstFloat")) return append(e,const_op,0,0,bits(static_cast<const ExprConstFloat *>(e)->getValue()),id,type_tag);
+        } else {
+            if(exact(e,"ExprConstDouble")) return append(e,const_op,0,0,bits(static_cast<const ExprConstDouble *>(e)->getValue()),id,type_tag);
+        }
         if(exact(e,"ExprOp2")) {
             const auto b=static_cast<const ExprOp2 *>(e);
             const auto code=op(b,false);
             uint32_t lhs,rhs;
             if(!code) return reject("unrecognized resolved float arithmetic builtin");
             if(!expr(fn,b->left,lhs,depth+1) || !expr(fn,b->right,rhs,depth+1)) return false;
-            return append(e,code,lhs,rhs,0,id,ZDAS_TYPE_F32);
+            return append(e,code,lhs,rhs,0,id,type_tag);
         }
         return reject("unsupported float expression kind");
     }
@@ -478,13 +509,13 @@ struct FloatExported : Exported {
         if(!expr(fn,cmp->left,lhs) || !expr(fn,cmp->right,rhs) ||
                 !append(condition,code,lhs,rhs,0,cond,ZDAS_TYPE_BOOL) ||
                 !expr(fn,yes,y) || !expr(fn,no,n)) return false;
-        return append(source,ZDAS_OP_IF_F32,cond,y,n,id,ZDAS_TYPE_F32);
+        return append(source,if_op,cond,y,n,id,type_tag);
     }
     bool buildFloat(const Function *fn) {
         if(!fn || !fn->exports || fn->builtIn || fn->generator || fn->lambda || fn->isClassMethod ||
                 fn->copyOnReturn || fn->moveOnReturn || fn->hasObservableEffects() || fn->mayRaise() ||
-                fn->arguments.size()!=2 || !float_type(fn->result) || !float_type(fn->arguments[0]->type) ||
-                !float_type(fn->arguments[1]->type)) return reject("unsupported float signature/effects");
+                fn->arguments.size()!=2 || !fp_type(fn->result) || !fp_type(fn->arguments[0]->type) ||
+                !fp_type(fn->arguments[1]->type)) return reject("unsupported float signature/effects");
         if(!exact(fn->body,"ExprBlock")) return reject("float body not block");
         const auto b=static_cast<const ExprBlock *>(fn->body);
         if(b->list.size()!=1 || !b->finalList.empty() || !b->arguments.empty() ||
@@ -494,7 +525,7 @@ struct FloatExported : Exported {
         if(const auto ret=singleReturn(first)) {
             if(exact(ret->subexpr,"ExprOp3")) {
                 const auto tern=static_cast<const ExprOp3 *>(ret->subexpr);
-                if(tern->op!="?" || tern->func || !float_type(tern->type) ||
+                if(tern->op!="?" || tern->func || !fp_type(tern->type) ||
                         !branch(fn,tern,tern->subexpr,tern->left,tern->right,root)) return reject(reason?reason:"unsupported float conditional");
             } else if(!expr(fn,ret->subexpr,root)) return false;
         } else if(exact(first,"ExprIfThenElse")) {
@@ -503,36 +534,45 @@ struct FloatExported : Exported {
             if(cond->isStatic || !yes || !no || !branch(fn,cond,cond->cond,yes->subexpr,no->subexpr,root))
                 return reject(reason?reason:"unsupported float if");
         } else return reject("unsupported float body");
-        parameter_types={ZDAS_TYPE_F32,ZDAS_TYPE_F32};
-        snapshot={ZDAS_BRIDGE_V7,uint32_t(sizeof(zdas_function_v1)),ZDAS_TYPE_F32,2,node_count,root,0,0,
+        parameter_types={type_tag,type_tag};
+        snapshot={version,uint32_t(sizeof(zdas_function_v1)),type_tag,2,node_count,root,0,0,
             fn->getMangledNameHash(),parameter_types.data(),nodes.data()};
         return true;
     }
     bool floatOracle(Context &ctx,ModuleGroup &modules,SimFunction *fn) {
         if(!fn || fn->aotFunction || fn->jitFunction || fn->aot || fn->jit || !fn->code ||
-                !verifyCall<float,float,float>(fn->debugInfo,modules)) return reject("stock F32 signature unavailable");
-        const uint32_t edges[]{0,0x80000000U,0x3f800000U,0xbf800000U,0x7f800000U,0xff800000U,
+                !verifyCall<FP,FP,FP>(fn->debugInfo,modules)) return reject("stock FP signature unavailable");
+        constexpr uint32_t e32[]{0,0x80000000U,0x3f800000U,0xbf800000U,0x7f800000U,0xff800000U,
             0x7fc12345U,0xffc54321U,0x7f800001U,1,0x80000001U,0x00800000U,0x7f7fffffU,0xff7fffffU,0x3f800001U,0xbf800001U};
+        constexpr uint64_t e64[]{0,0x8000000000000000ULL,0x3ff0000000000000ULL,0xbff0000000000000ULL,
+            0x7ff0000000000000ULL,0xfff0000000000000ULL,0x7ff8123456789abcULL,0xfff854321fedcba9ULL,
+            0x7ff0000000000001ULL,1,0x8000000000000001ULL,0x0010000000000000ULL,
+            0x7fefffffffffffffULL,0xffefffffffffffffULL,0x3ff0000000000001ULL,0xbff0000000000001ULL};
         uint32_t i=0;
-        for(auto a:edges)for(auto b:edges) {
-            vec4f args[2]{cast<float>::from(from_float_bits(a)),cast<float>::from(from_float_bits(b))};
+        for(size_t x=0;x<16;++x)for(size_t y=0;y<16;++y) {
+            Bits a,b;
+            if constexpr(is32) {a=e32[x];b=e32[y];} else {a=e64[x];b=e64[y];}
+            vec4f args[2]{cast<FP>::from(from_bits(a)),cast<FP>::from(from_bits(b))};
             const auto value=ctx.evalWithCatch(fn,args);
-            if(ctx.getException()) return reject("stock float panic");
-            float_cases[i++]={a,b,raw_float(cast<float>::to(value))};
+            if(ctx.getException()) return reject("stock FP panic");
+            float_cases[i++]={a,b,bits(cast<FP>::to(value))};
         }
         return i==float_cases.size();
     }
 };
 
-int compile_float_probe(const char *script,const char *const *names,uint32_t count,
-        zdas_float_consumer_v7 consume,void *user,char *diag,size_t cap) {
+using FloatExported = FpExported<float>;
+using DoubleExported = FpExported<double>;
+
+template<class FP,class Consumer> int compile_fp_probe(const char *script,const char *const *names,uint32_t count,
+        Consumer consume,void *user,char *diag,size_t cap) {
     TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
     const auto program=compileDaScript(script,access,logs,modules);
     if(!program || program->failed()) {
         diagnostic(diag,cap,program && !program->errors.empty()?program->errors[0].what.c_str():"float compile failed");
         return ZDAS_FRONTEND_COMPILE_FAILED;
     }
-    std::array<FloatExported,ZDAS_MAX_PARAMS_V1> items;
+    std::array<FpExported<FP>,ZDAS_MAX_PARAMS_V1> items;
     for(uint32_t i=0;i<count;++i) {
         auto fn=program->getThisModule()->findUniqueFunction(names[i]);
         if(!fn || fn->module!=program->getThisModule() || fn->name!=names[i] || !items[i].buildFloat(fn)) {
@@ -1152,6 +1192,11 @@ vec4f dispatchThunk(Context *ctx, vec4f *args, void *cmres) {
     // Scalar result lives in the vector return; do not read/write CMRES.
     // A non-null pointer may belong to a surrounding aggregate call.
     if (cmres) ++slot.cmres_seen;
+    if(slot.signature==ZDAS_DISPATCH_DOUBLE_PAIR) {
+        if(slot.entry.entry_abi!=ZDAS_NATIVE_PAIR_F64) {ctx->throw_error("ZDaslang wrong F64 ABI"); return v_zero();}
+        const auto call=reinterpret_cast<double(*)(double,double)>(slot.entry.address);
+        return cast<double>::from(call(cast<double>::to(args[0]),cast<double>::to(args[1])));
+    }
     if(slot.signature==ZDAS_DISPATCH_FLOAT_PAIR) {
         if(slot.entry.entry_abi!=ZDAS_NATIVE_PAIR_F32) {ctx->throw_error("ZDaslang wrong F32 ABI"); return v_zero();}
         const auto call=reinterpret_cast<float(*)(float,float)>(slot.entry.address);
@@ -1230,6 +1275,7 @@ struct DispatchRestore {
 bool interpretable(SimFunction *fn, ModuleGroup &modules, uint32_t signature) {
     if (!fn || !fn->code || fn->code->rtti_node_isJit() || fn->aotFunction || fn->jitFunction || fn->aot || fn->jit ||
             fn->builtin || fn->unsafe || fn->cmres || fn->pinvoke || fn->wide) return false;
+    if(signature==ZDAS_DISPATCH_DOUBLE_PAIR)return verifyCall<double,double,double>(fn->debugInfo,modules);
     if(signature==ZDAS_DISPATCH_FLOAT_PAIR)return verifyCall<float,float,float>(fn->debugInfo,modules);
     if(signature==ZDAS_DISPATCH_SIGNED_PAIR)return verifyCall<int32_t,int32_t,int32_t>(fn->debugInfo,modules);
     return signature == ZDAS_DISPATCH_PAIR ? verifyCall<uint32_t,uint32_t,uint32_t>(fn->debugInfo,modules)
@@ -1238,6 +1284,7 @@ bool interpretable(SimFunction *fn, ModuleGroup &modules, uint32_t signature) {
 
 bool native_entry_ok(const zdas_dispatch_entry_v4 &entry, uint32_t signature) {
     if (entry.abi_version != ZDAS_DISPATCH_V4 || !entry.address) return false;
+    if(signature==ZDAS_DISPATCH_DOUBLE_PAIR)return entry.entry_abi==ZDAS_NATIVE_PAIR_F64;
     if(signature==ZDAS_DISPATCH_FLOAT_PAIR)return entry.entry_abi==ZDAS_NATIVE_PAIR_F32;
     return entry.entry_abi == ZDAS_NATIVE_WIDE_I64 ||
         (signature == ZDAS_DISPATCH_PAIR && entry.entry_abi == ZDAS_NATIVE_PAIR_U32) ||
@@ -1437,6 +1484,7 @@ int run_selected(const char *script,uint32_t policy,const char *const *names,uin
     std::array<LoopExported,ZDAS_MAX_PARAMS_V1> loops;
     std::array<SignedExported,ZDAS_MAX_PARAMS_V1> signed_pairs;
     std::array<FloatExported,ZDAS_MAX_PARAMS_V1> float_pairs;
+    std::array<DoubleExported,ZDAS_MAX_PARAMS_V1> double_pairs;
     std::array<DispatchItem,ZDAS_MAX_PARAMS_V1> items;
     std::array<uint32_t,ZDAS_MAX_PARAMS_V1> sig{};
     std::array<const Function*,ZDAS_MAX_PARAMS_V1> declarations{};
@@ -1461,7 +1509,9 @@ int run_selected(const char *script,uint32_t policy,const char *const *names,uin
                 fun->copyOnReturn || fun->moveOnReturn || fun->hasObservableEffects() || fun->mayRaise() ||
                 fun->arguments.size()!=2)
             return named_fail(i,"requires unique exported pure scalar/loop signature",ZDAS_FRONTEND_EXPORT_REFUSED);
-        if(float_type(fun->result) && float_type(fun->arguments[0]->type) && float_type(fun->arguments[1]->type))
+        if(double_type(fun->result) && double_type(fun->arguments[0]->type) && double_type(fun->arguments[1]->type))
+            sig[i]=ZDAS_DISPATCH_DOUBLE_PAIR;
+        else if(float_type(fun->result) && float_type(fun->arguments[0]->type) && float_type(fun->arguments[1]->type))
             sig[i]=ZDAS_DISPATCH_FLOAT_PAIR;
         else if(int_type(fun->result) && int_type(fun->arguments[0]->type) && int_type(fun->arguments[1]->type))
             sig[i]=ZDAS_DISPATCH_SIGNED_PAIR;
@@ -1471,10 +1521,10 @@ int run_selected(const char *script,uint32_t policy,const char *const *names,uin
             sig[i]=ZDAS_DISPATCH_LOOP;
         else return named_fail(i,"unsupported by-value signature",ZDAS_FRONTEND_EXPORT_REFUSED);
         auto &item=items[i];
-        item.eligible=sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].build(fun,true) : sig[i]==ZDAS_DISPATCH_SIGNED_PAIR ? signed_pairs[i].buildSigned(fun) : sig[i]==ZDAS_DISPATCH_FLOAT_PAIR ? float_pairs[i].buildFloat(fun) : loops[i].buildLoop(fun);
-        reasons[i]=item.eligible ? "eligible" : sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].reason : sig[i]==ZDAS_DISPATCH_SIGNED_PAIR ? signed_pairs[i].reason : sig[i]==ZDAS_DISPATCH_FLOAT_PAIR ? float_pairs[i].reason : loops[i].reason;
+        item.eligible=sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].build(fun,true) : sig[i]==ZDAS_DISPATCH_SIGNED_PAIR ? signed_pairs[i].buildSigned(fun) : sig[i]==ZDAS_DISPATCH_FLOAT_PAIR ? float_pairs[i].buildFloat(fun) : sig[i]==ZDAS_DISPATCH_DOUBLE_PAIR ? double_pairs[i].buildFloat(fun) : loops[i].buildLoop(fun);
+        reasons[i]=item.eligible ? "eligible" : sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].reason : sig[i]==ZDAS_DISPATCH_SIGNED_PAIR ? signed_pairs[i].reason : sig[i]==ZDAS_DISPATCH_FLOAT_PAIR ? float_pairs[i].reason : sig[i]==ZDAS_DISPATCH_DOUBLE_PAIR ? double_pairs[i].reason : loops[i].reason;
         if(item.eligible) ++summary.eligible;
-        else if(policy==ZDAS_DISPATCH_HYBRID && sig[i]!=ZDAS_DISPATCH_FLOAT_PAIR) ++summary.fallback;
+        else if(policy==ZDAS_DISPATCH_HYBRID && sig[i]!=ZDAS_DISPATCH_FLOAT_PAIR && sig[i]!=ZDAS_DISPATCH_DOUBLE_PAIR) ++summary.fallback;
         else return named_fail(i,reasons[i],ZDAS_FRONTEND_EXPORT_REFUSED);
     }
     // All AST eligibility is decided before simulation, provider creation,
@@ -1499,7 +1549,7 @@ int run_selected(const char *script,uint32_t policy,const char *const *names,uin
         std::fprintf(stderr,"ZDAS_RUN_EXPORT|%s|%s|%s\n",names[i],items[i].eligible?"native":"interpreter",reasons[i]?reasons[i]:"unsupported");
     for(uint32_t i=0;i<count;++i) if(items[i].eligible) {
         auto &item=items[i];
-        const auto pair=sig[i]==ZDAS_DISPATCH_PAIR?&scalar[i].snapshot:sig[i]==ZDAS_DISPATCH_SIGNED_PAIR?&signed_pairs[i].snapshot:sig[i]==ZDAS_DISPATCH_FLOAT_PAIR?&float_pairs[i].snapshot:nullptr;
+        const auto pair=sig[i]==ZDAS_DISPATCH_PAIR?&scalar[i].snapshot:sig[i]==ZDAS_DISPATCH_SIGNED_PAIR?&signed_pairs[i].snapshot:sig[i]==ZDAS_DISPATCH_FLOAT_PAIR?&float_pairs[i].snapshot:sig[i]==ZDAS_DISPATCH_DOUBLE_PAIR?&double_pairs[i].snapshot:nullptr;
         const auto id=pair?pair->function_id:loops[i].loop_snapshot.function_id;
         zdas_dispatch_unit_v4 unit{ZDAS_DISPATCH_V4,uint32_t(sizeof(zdas_dispatch_unit_v4)),sig[i],0,id,
             pair,pair?nullptr:&loops[i].loop_snapshot};
@@ -1760,7 +1810,20 @@ extern "C" ZDAS_EXPORT int zdas_frontend_float_probe_v7(const char *root,const c
     for(uint32_t i=0;i<count;++i) if(!names[i] || !*names[i]) return ZDAS_FRONTEND_BAD_ARGUMENT;
     if(invoked.exchange(true)) return ZDAS_FRONTEND_BAD_ARGUMENT;
     try { setDasRoot(root);register_builtin_modules();Module::Initialize();Shutdown cleanup;
-        return compile_float_probe(script,names,count,consume,user,diag,cap);
+        return compile_fp_probe<float>(script,names,count,consume,user,diag,cap);
     } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
     catch(...) { diagnostic(diag,cap,"float probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_double_probe_v8(const char *root,const char *script,const char *const *names,
+        uint32_t count,zdas_double_consumer_v8 consume,void *user,char *diag,size_t cap) {
+    if(!root || !*root || !script || !*script || !names || !count || count>ZDAS_MAX_PARAMS_V1 || !consume) {
+        diagnostic(diag,cap,"invalid double probe args");return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    for(uint32_t i=0;i<count;++i) if(!names[i] || !*names[i]) return ZDAS_FRONTEND_BAD_ARGUMENT;
+    if(invoked.exchange(true)) return ZDAS_FRONTEND_BAD_ARGUMENT;
+    try { setDasRoot(root);register_builtin_modules();Module::Initialize();Shutdown cleanup;
+        return compile_fp_probe<double>(script,names,count,consume,user,diag,cap);
+    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
+    catch(...) { diagnostic(diag,cap,"double probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
 }

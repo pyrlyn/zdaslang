@@ -3,26 +3,30 @@
 import struct
 import sys
 
-def f32(bits):
-    return struct.unpack(">f", struct.pack(">I", bits))[0]
+def main(path, native_path=None, *, double=False):
+    fmt, integer, expo, mantissa, sign = (
+        (">d", ">Q", 0x7ff0000000000000, 0x000fffffffffffff, 0x8000000000000000)
+        if double else (">f", ">I", 0x7f800000, 0x007fffff, 0x80000000)
+    )
+    def fp(raw):
+        return struct.unpack(fmt, struct.pack(integer, raw))[0]
 
-def bits(value):
-    try:
-        return struct.unpack(">I", struct.pack(">f", value))[0]
-    except OverflowError:
-        return 0xff800000 if value < 0 else 0x7f800000
+    def bits(value):
+        try:
+            return struct.unpack(integer, struct.pack(fmt, value))[0]
+        except OverflowError:
+            return expo | (sign if value < 0 else 0)
 
-def isnan_bits(value):
-    return value & 0x7f800000 == 0x7f800000 and value & 0x007fffff != 0
+    def isnan_bits(value):
+        return value & expo == expo and value & mantissa != 0
 
-def main(path, native_path=None):
     edges = set()
     cases = set()
     stock = {}
     checks = nan_class = nan_payload_noncanonical = 0
     with open(path) as lines:
         for line in lines:
-            if not line.startswith("FP|"):
+            if not line.startswith("DP|" if double else "FP|"):
                 continue
             row = line.strip().split("|")
             assert len(row) == 13, row
@@ -31,10 +35,10 @@ def main(path, native_path=None):
             cases.add((a_bits,b_bits))
             stock[(a_bits,b_bits)] = actual
             edges.update((a_bits,b_bits))
-            a,b = f32(a_bits), f32(b_bits)
-            # f64 exactly covers two binary32 operands' product; each
-            # operation rounds explicitly, not a fused mul-add.
-            expected = [bits(a+b),bits(a-b),bits(a*b),bits(f32(bits(a*b))+b),
+            a,b = fp(a_bits), fp(b_bits)
+            # Python double arithmetic; for binary32 explicitly round each
+            # operation. For binary64 the operations are already separate.
+            expected = [bits(a+b),bits(a-b),bits(a*b),bits(fp(bits(a*b))+b),
                         1 if a==b else 2,1 if a!=b else 2,
                         1 if a<b else 2,1 if a<=b else 2,
                         1 if a>b else 2,1 if a>=b else 2]

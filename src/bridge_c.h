@@ -8,3 +8,5 @@
 #include "frontend_signed_v6.h"
 #include "bridge_v7.h"
 #include "frontend_float_v7.h"
+#include "bridge_v8.h"
+#include "frontend_double_v8.h"

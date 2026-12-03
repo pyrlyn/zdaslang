@@ -8,6 +8,7 @@ fn llvmType(ctx: llvm.LLVMContextRef, ty: bridge.Type) llvm.LLVMTypeRef {
     return switch (ty) {
         .u32, .i32 => llvm.LLVMInt32TypeInContext(ctx),
         .f32 => llvm.LLVMFloatTypeInContext(ctx),
+        .f64 => llvm.LLVMDoubleTypeInContext(ctx),
         .boolean => llvm.LLVMInt1TypeInContext(ctx),
     };
 }
@@ -32,7 +33,7 @@ fn emitRange(ctx: llvm.LLVMContextRef, builder: llvm.LLVMBuilderRef, fn_value: l
     for (function.nodes[start..end], start..) |node, i| {
         values[i] = switch (node.op) {
             .param => if (virtual_params) |params| params[node.lhs] else llvm.LLVMGetParam(fn_value, node.lhs),
-            .constant => if (node.ty == .f32) llvm.LLVMConstBitCast(llvm.LLVMConstInt(llvm.LLVMInt32TypeInContext(ctx), node.immediate, 0), llvmType(ctx, node.ty)) else llvm.LLVMConstInt(llvmType(ctx, node.ty), node.immediate, 0),
+            .constant => if (node.ty == .f32) llvm.LLVMConstBitCast(llvm.LLVMConstInt(llvm.LLVMInt32TypeInContext(ctx), node.immediate, 0), llvmType(ctx, node.ty)) else if (node.ty == .f64) llvm.LLVMConstBitCast(llvm.LLVMConstInt(llvm.LLVMInt64TypeInContext(ctx), node.bits64, 0), llvmType(ctx, node.ty)) else llvm.LLVMConstInt(llvmType(ctx, node.ty), node.immediate, 0),
             .add_wrap => llvm.LLVMBuildAdd(builder, values[node.lhs], values[node.rhs], "add"),
             .sub_wrap => llvm.LLVMBuildSub(builder, values[node.lhs], values[node.rhs], "sub"),
             .mul_wrap => llvm.LLVMBuildMul(builder, values[node.lhs], values[node.rhs], "mul"),
@@ -49,7 +50,7 @@ fn emitRange(ctx: llvm.LLVMContextRef, builder: llvm.LLVMBuilderRef, fn_value: l
                 .fcmp_oge => llvm.LLVMRealOGE,
                 else => unreachable,
             }, values[node.lhs], values[node.rhs], "fcond"),
-            .if_u32, .if_i32, .if_f32 => unreachable, // handled as control flow, never eager value selection
+            .if_u32, .if_i32, .if_f32, .if_f64 => unreachable, // handled as control flow, never eager value selection
         };
     }
 }

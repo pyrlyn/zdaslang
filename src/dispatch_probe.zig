@@ -70,21 +70,23 @@ fn compileOrc(state: *State, scalar: ?*const bridge.Function, loop: ?*const brid
     if (address == 0) return error.InvalidAddress;
     state.orc[state.owned] = jit;
     state.owned += 1;
-    return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = if (scalar) |func| if (func.result == .f32) c.ZDAS_NATIVE_PAIR_F32 else if (func.result == .i32) c.ZDAS_NATIVE_PAIR_I32 else c.ZDAS_NATIVE_PAIR_U32 else c.ZDAS_NATIVE_LOOP_I32, .address = @intCast(address) };
+    return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = if (scalar) |func| if (func.result == .f64) c.ZDAS_NATIVE_PAIR_F64 else if (func.result == .f32) c.ZDAS_NATIVE_PAIR_F32 else if (func.result == .i32) c.ZDAS_NATIVE_PAIR_I32 else c.ZDAS_NATIVE_PAIR_U32 else c.ZDAS_NATIVE_LOOP_I32, .address = @intCast(address) };
 }
 
 fn compileNative(state: *State, scalar: ?*const bridge.Function, loop: ?*const bridge_loop.Loop) !c.zdas_dispatch_entry_v4 {
     if (!state.use_zjit) return compileOrc(state, scalar, loop);
     if (options.zjit_enabled) {
-        const executable = if (scalar) |func| if (func.result == .f32) try zjit.compileFloatPair(state.allocator, func) else if (func.result == .i32) try zjit.compileSignedPair(state.allocator, func) else try zjit.compilePair(state.allocator, func) else (try zjit.compileLoop(state.allocator, loop.?)).native;
+        const executable = if (scalar) |func| if (func.result == .f32 or func.result == .f64) try zjit.compileFloatPair(state.allocator, func) else if (func.result == .i32) try zjit.compileSignedPair(state.allocator, func) else try zjit.compilePair(state.allocator, func) else (try zjit.compileLoop(state.allocator, loop.?)).native;
         // Explicit i64 ABI; the C++ thunk handles either zero/sign extension.
         const Call = *const fn (i64, i64) callconv(.c) i64;
         const is_float = if (scalar) |func| func.result == .f32 else false;
+        const is_double = if (scalar) |func| func.result == .f64 else false;
         const FloatCall = *const fn (f32, f32) callconv(.c) f32;
-        const address = if (is_float) @intFromPtr(executable.mapping.ptr(FloatCall)) else @intFromPtr(executable.mapping.ptr(Call));
+        const DoubleCall = *const fn (f64, f64) callconv(.c) f64;
+        const address = if (is_double) @intFromPtr(executable.mapping.ptr(DoubleCall)) else if (is_float) @intFromPtr(executable.mapping.ptr(FloatCall)) else @intFromPtr(executable.mapping.ptr(Call));
         state.native[state.owned] = executable;
         state.owned += 1;
-        return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = if (is_float) c.ZDAS_NATIVE_PAIR_F32 else c.ZDAS_NATIVE_WIDE_I64, .address = address };
+        return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = if (is_double) c.ZDAS_NATIVE_PAIR_F64 else if (is_float) c.ZDAS_NATIVE_PAIR_F32 else c.ZDAS_NATIVE_WIDE_I64, .address = address };
     }
     return error.ZjitNotBuilt;
 }
@@ -108,11 +110,11 @@ fn buildUnit(state: *State, unit: *const c.zdas_dispatch_unit_v4) !c.zdas_dispat
         if (unit.function_id != function.id or function.parameters.len != 2) return error.InvalidUnit;
         return compileNative(state, &function, null);
     }
-    if (unit.signature == c.ZDAS_DISPATCH_FLOAT_PAIR and unit.scalar != null and unit.loop == null) {
+    if ((unit.signature == c.ZDAS_DISPATCH_FLOAT_PAIR or unit.signature == c.ZDAS_DISPATCH_DOUBLE_PAIR) and unit.scalar != null and unit.loop == null) {
         // Raw-bit NaN semantics are verified only on Apple AArch64 so far.
         if (builtin.cpu.arch != .aarch64 or builtin.os.tag != .macos) return error.UnverifiedFloatHost;
         const raw: *const c.zdas_function_v1 = @ptrCast(unit.scalar);
-        var function = try bridge.ingestFloat(state.allocator, raw);
+        var function = if (unit.signature == c.ZDAS_DISPATCH_DOUBLE_PAIR) try bridge.ingestDouble(state.allocator, raw) else try bridge.ingestFloat(state.allocator, raw);
         defer function.deinit(state.allocator);
         if (unit.function_id != function.id or function.parameters.len != 2) return error.InvalidUnit;
         return compileNative(state, &function, null);

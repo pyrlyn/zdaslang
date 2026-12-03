@@ -159,14 +159,14 @@ fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func) !Executable {
     return .{ .mapping = mapping, .code_bytes = size };
 }
 
-fn emitFloatRange(f: *jit.ir.Func, block: u32, values: []jit.ir.VReg, function: *const bridge.Function, start: usize, end: usize) !void {
+fn emitFloatRange(f: *jit.ir.Func, block: u32, values: []jit.ir.VReg, function: *const bridge.Function, start: usize, end: usize, ty: jit.ir.Type) !void {
     for (function.nodes[start..end], start..) |node, i| {
-        if (node.ty != .f32) return error.UnsupportedType;
+        if (node.ty != function.result) return error.UnsupportedType;
         switch (node.op) {
             .param => values[i] = @intCast(node.lhs),
             .constant => {
                 const dst = f.newVReg();
-                try f.emit(block, .{ .fconst = .{ .dst = dst, .ty = .f32, .bits = node.immediate } });
+                try f.emit(block, .{ .fconst = .{ .dst = dst, .ty = ty, .bits = if (ty == .f64) node.bits64 else node.immediate } });
                 values[i] = dst;
             },
             .fadd, .fsub, .fmul => {
@@ -177,7 +177,7 @@ fn emitFloatRange(f: *jit.ir.Func, block: u32, values: []jit.ir.VReg, function: 
                     .fmul => .mul,
                     else => unreachable,
                 };
-                try f.emit(block, .{ .typed = .{ .op = op, .ty = .f32, .dst = dst, .a = values[node.lhs], .b = values[node.rhs] } });
+                try f.emit(block, .{ .typed = .{ .op = op, .ty = ty, .dst = dst, .a = values[node.lhs], .b = values[node.rhs] } });
                 values[i] = dst;
             },
             else => return error.UnsupportedOperation,
@@ -185,22 +185,23 @@ fn emitFloatRange(f: *jit.ir.Func, block: u32, values: []jit.ir.VReg, function: 
     }
 }
 pub fn compileFloatPair(allocator: std.mem.Allocator, function: *const bridge.Function) !Executable {
-    if (function.version != 7 or function.parameters.len != 2 or function.parameters[0] != .f32 or function.parameters[1] != .f32 or function.result != .f32) return error.UnsupportedSignature;
+    if (function.parameters.len != 2 or function.parameters[0] != function.result or function.parameters[1] != function.result) return error.UnsupportedSignature;
+    const ty: jit.ir.Type = if (function.version == 7 and function.result == .f32) .f32 else if (function.version == 8 and function.result == .f64) .f64 else return error.UnsupportedSignature;
     if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
     var f = jit.ir.Func.init(allocator);
     defer f.deinit();
     f.name = "zdas_scalar_f32_pair";
     f.params = 2;
     f.num_vregs = 2;
-    f.param_types = &.{ .f32, .f32 };
-    f.ret_ty = .f32;
+    f.param_types = if (ty == .f32) &.{ .f32, .f32 } else &.{ .f64, .f64 };
+    f.ret_ty = ty;
     const entry = try f.addBlock("entry");
     const values = try allocator.alloc(jit.ir.VReg, function.nodes.len);
     defer allocator.free(values);
     const root = function.nodes[function.return_node];
-    if (root.op == .if_f32) {
+    if (root.op.isConditional()) {
         const cmp = function.nodes[root.lhs];
-        try emitFloatRange(&f, entry, values, function, 0, root.lhs);
+        try emitFloatRange(&f, entry, values, function, 0, root.lhs, ty);
         const dst = f.newVReg();
         const pred: jit.ir.FCond = switch (cmp.op) {
             .fcmp_oeq => .eq,
@@ -211,18 +212,18 @@ pub fn compileFloatPair(allocator: std.mem.Allocator, function: *const bridge.Fu
             .fcmp_oge => .ge,
             else => return error.UnsupportedOperation,
         };
-        try f.emit(entry, .{ .fcmp = .{ .cond = pred, .ty = .f32, .dst = dst, .a = values[cmp.lhs], .b = values[cmp.rhs] } });
+        try f.emit(entry, .{ .fcmp = .{ .cond = pred, .ty = ty, .dst = dst, .a = values[cmp.lhs], .b = values[cmp.rhs] } });
         const zero = f.newVReg();
         try f.emit(entry, .{ .@"const" = .{ .dst = zero, .imm = 0 } });
         const yes = try f.addBlock("yes");
         const no = try f.addBlock("no");
         try f.emit(entry, .{ .cbr = .{ .cond = .ne, .a = dst, .b = zero, .then = yes, .@"else" = no } });
-        try emitFloatRange(&f, yes, values, function, root.lhs + 1, root.rhs + 1);
+        try emitFloatRange(&f, yes, values, function, root.lhs + 1, root.rhs + 1, ty);
         try f.emit(yes, .{ .ret = values[root.rhs] });
-        try emitFloatRange(&f, no, values, function, root.rhs + 1, root.immediate + 1);
+        try emitFloatRange(&f, no, values, function, root.rhs + 1, root.immediate + 1, ty);
         try f.emit(no, .{ .ret = values[root.immediate] });
     } else {
-        try emitFloatRange(&f, entry, values, function, 0, function.nodes.len);
+        try emitFloatRange(&f, entry, values, function, 0, function.nodes.len, ty);
         try f.emit(entry, .{ .ret = values[function.return_node] });
     }
     const types = try f.verifyTypeCheck(allocator);

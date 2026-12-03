@@ -2,7 +2,7 @@
 const std = @import("std");
 const c = @import("bridge_c");
 
-pub const Type = enum { u32, i32, f32, boolean };
+pub const Type = enum { u32, i32, f32, f64, boolean };
 pub const Op = enum {
     param,
     constant,
@@ -31,8 +31,9 @@ pub const Op = enum {
     fcmp_ogt,
     fcmp_oge,
     if_f32,
+    if_f64,
     pub fn isConditional(self: Op) bool {
-        return self == .if_u32 or self == .if_i32 or self == .if_f32;
+        return self == .if_u32 or self == .if_i32 or self == .if_f32 or self == .if_f64;
     }
     pub fn isComparison(self: Op) bool {
         return switch (self) {
@@ -47,6 +48,8 @@ pub const Node = struct {
     lhs: u32,
     rhs: u32,
     immediate: u32,
+    // Only V8 F64 constant records use this full-width field.
+    bits64: u64 = 0,
     line: u32,
     column: u32,
 };
@@ -65,19 +68,22 @@ pub const Function = struct {
     }
 };
 
-fn decodeType(tag: u32, branch: bool, signed: bool, float: bool) !Type {
+fn decodeType(tag: u32, branch: bool, signed: bool, fp: ?Type) !Type {
+    const float = fp != null;
     return switch (tag) {
         c.ZDAS_TYPE_U32 => if (!signed and !float) .u32 else error.UnsupportedType,
         c.ZDAS_TYPE_I32 => if (signed) .i32 else error.UnsupportedType,
-        c.ZDAS_TYPE_F32 => if (float) .f32 else error.UnsupportedType,
+        c.ZDAS_TYPE_F32 => if (fp == .f32) .f32 else error.UnsupportedType,
+        c.ZDAS_TYPE_F64 => if (fp == .f64) .f64 else error.UnsupportedType,
         c.ZDAS_TYPE_BOOL => if (branch) .boolean else error.UnsupportedType,
         else => error.UnsupportedType,
     };
 }
 
-fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previous: []const Node, v2: bool, signed: bool, float: bool) !Node {
-    const ty = try decodeType(raw.type_tag, v2 or signed or float, signed, float);
-    const scalar: Type = if (float) .f32 else if (signed) .i32 else .u32;
+fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previous: []const Node, v2: bool, signed: bool, fp: ?Type) !Node {
+    const float = fp != null;
+    const ty = try decodeType(raw.type_tag, v2 or signed or float, signed, fp);
+    const scalar: Type = fp orelse if (signed) .i32 else .u32;
     const op: Op = switch (raw.op) {
         c.ZDAS_OP_PARAM => .param,
         c.ZDAS_OP_CONST_U32 => if (!signed and !float) .constant else return error.UnsupportedOperation,
@@ -97,7 +103,7 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previ
         c.ZDAS_OP_CMP_NE => if (v2 or signed) .cmp_ne else return error.UnsupportedOperation,
         c.ZDAS_OP_IF_U32 => if (v2) .if_u32 else return error.UnsupportedOperation,
         c.ZDAS_OP_IF_I32 => if (signed) .if_i32 else return error.UnsupportedOperation,
-        c.ZDAS_OP_CONST_F32 => if (float) .constant else return error.UnsupportedOperation,
+        c.ZDAS_OP_CONST_F32 => if (fp == .f32) .constant else return error.UnsupportedOperation,
         c.ZDAS_OP_FADD => if (float) .fadd else return error.UnsupportedOperation,
         c.ZDAS_OP_FSUB => if (float) .fsub else return error.UnsupportedOperation,
         c.ZDAS_OP_FMUL => if (float) .fmul else return error.UnsupportedOperation,
@@ -107,7 +113,9 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previ
         c.ZDAS_OP_FCMP_OLE => if (float) .fcmp_ole else return error.UnsupportedOperation,
         c.ZDAS_OP_FCMP_OGT => if (float) .fcmp_ogt else return error.UnsupportedOperation,
         c.ZDAS_OP_FCMP_OGE => if (float) .fcmp_oge else return error.UnsupportedOperation,
-        c.ZDAS_OP_IF_F32 => if (float) .if_f32 else return error.UnsupportedOperation,
+        c.ZDAS_OP_IF_F32 => if (fp == .f32) .if_f32 else return error.UnsupportedOperation,
+        c.ZDAS_OP_CONST_F64 => if (fp == .f64) .constant else return error.UnsupportedOperation,
+        c.ZDAS_OP_IF_F64 => if (fp == .f64) .if_f64 else return error.UnsupportedOperation,
         else => return error.UnsupportedOperation,
     };
     switch (op) {
@@ -119,7 +127,7 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previ
         .constant => {
             if (raw.lhs != 0 or raw.rhs != 0) return error.NonCanonicalNode;
             if (ty != scalar) return error.TypeMismatch;
-            if (raw.immediate > std.math.maxInt(u32)) return error.ConstantOutOfRange;
+            if (ty != .f64 and raw.immediate > std.math.maxInt(u32)) return error.ConstantOutOfRange;
         },
         .add_wrap, .sub_wrap, .mul_wrap, .fadd, .fsub, .fmul => {
             if (raw.lhs >= index or raw.rhs >= index) return error.BadOperand;
@@ -131,7 +139,7 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previ
             if (raw.immediate != 0) return error.NonCanonicalNode;
             if (ty != .boolean or previous[raw.lhs].ty != scalar or previous[raw.rhs].ty != scalar) return error.TypeMismatch;
         },
-        .if_u32, .if_i32, .if_f32 => {
+        .if_u32, .if_i32, .if_f32, .if_f64 => {
             if (raw.lhs >= index or raw.rhs >= index or raw.immediate >= index) return error.BadOperand;
             if (ty != scalar or previous[raw.lhs].ty != .boolean or previous[raw.rhs].ty != scalar or previous[@intCast(raw.immediate)].ty != scalar) return error.TypeMismatch;
         },
@@ -141,7 +149,8 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previ
         .ty = ty,
         .lhs = raw.lhs,
         .rhs = raw.rhs,
-        .immediate = @intCast(raw.immediate),
+        .immediate = if (op == .constant and ty == .f64) 0 else @intCast(raw.immediate),
+        .bits64 = if (op == .constant and ty == .f64) raw.immediate else 0,
         .line = raw.line,
         .column = raw.column,
     };
@@ -151,19 +160,23 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previ
 /// This checks decoded records, not pointer validity; the trusted producer must
 /// keep pointers aligned, readable and stable for their declared ranges.
 pub fn ingest(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
-    return ingestImpl(allocator, raw, false, false, false);
+    return ingestImpl(allocator, raw, false, false, null);
 }
 
 pub fn ingestVersioned(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
-    return ingestImpl(allocator, raw, true, false, false);
+    return ingestImpl(allocator, raw, true, false, null);
 }
 
 pub fn ingestSigned(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
-    return ingestImpl(allocator, raw, false, true, false);
+    return ingestImpl(allocator, raw, false, true, null);
 }
 
 pub fn ingestFloat(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
-    return ingestImpl(allocator, raw, false, false, true);
+    return ingestImpl(allocator, raw, false, false, .f32);
+}
+
+pub fn ingestDouble(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
+    return ingestImpl(allocator, raw, false, false, .f64);
 }
 
 fn checkRegion(nodes: []const Node, start: u32, end: u32, comparison: bool, scalar: Type) !void {
@@ -174,7 +187,7 @@ fn checkRegion(nodes: []const Node, start: u32, end: u32, comparison: bool, scal
         } else if (node.ty != scalar or node.op.isConditional() or node.op.isComparison()) return error.InvalidRegion;
         switch (node.op) {
             .param, .constant => {},
-            .if_u32, .if_i32, .if_f32 => return error.InvalidRegion,
+            .if_u32, .if_i32, .if_f32, .if_f64 => return error.InvalidRegion,
             else => if (node.lhs < start or node.rhs < start) return error.CrossRegionOperand,
         }
     }
@@ -188,10 +201,11 @@ fn checkConditional(nodes: []const Node, root: u32, scalar: Type) !void {
     try checkRegion(nodes, branch.rhs + 1, branch.immediate, false, scalar);
 }
 
-fn ingestImpl(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1, allow_v2: bool, signed: bool, float: bool) !Function {
+fn ingestImpl(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1, allow_v2: bool, signed: bool, fp: ?Type) !Function {
+    const float = fp != null;
     const v2 = allow_v2 and raw.abi_version == c.ZDAS_BRIDGE_V2;
     if (float) {
-        if (raw.abi_version != c.ZDAS_BRIDGE_V7) return error.UnsupportedVersion;
+        if (raw.abi_version != (if (fp == .f32) @as(u32, c.ZDAS_BRIDGE_V7) else @as(u32, c.ZDAS_BRIDGE_V8))) return error.UnsupportedVersion;
     } else if (signed) {
         if (raw.abi_version != c.ZDAS_BRIDGE_V6) return error.UnsupportedVersion;
     } else if (raw.abi_version != c.ZDAS_BRIDGE_V1 and !v2) return error.UnsupportedVersion;
@@ -200,18 +214,18 @@ fn ingestImpl(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1, allo
     if (raw.parameter_count > c.ZDAS_MAX_PARAMS_V1 or raw.node_count == 0 or raw.node_count > c.ZDAS_MAX_NODES_V1) return error.InvalidCount;
     if (raw.return_node >= raw.node_count) return error.BadReturn;
     if ((raw.parameter_count != 0 and raw.parameter_types == null) or raw.nodes == null) return error.NullArray;
-    const result = try decodeType(raw.result_type, false, signed, float);
+    const result = try decodeType(raw.result_type, false, signed, fp);
     const parameters = try allocator.alloc(Type, raw.parameter_count);
     errdefer allocator.free(parameters);
-    for (parameters, 0..) |*parameter, i| parameter.* = try decodeType(raw.parameter_types[i], false, signed, float);
+    for (parameters, 0..) |*parameter, i| parameter.* = try decodeType(raw.parameter_types[i], false, signed, fp);
     const nodes = try allocator.alloc(Node, raw.node_count);
     errdefer allocator.free(nodes);
-    for (nodes, 0..) |*node, i| node.* = try decodeNode(raw.nodes[i], i, parameters, nodes[0..i], v2, signed, float);
+    for (nodes, 0..) |*node, i| node.* = try decodeNode(raw.nodes[i], i, parameters, nodes[0..i], v2, signed, fp);
     if (nodes[raw.return_node].ty != result) return error.TypeMismatch;
     if (v2) try checkConditional(nodes, raw.return_node, .u32);
     if (float) {
-        if (parameters.len != 2 or result != .f32 or raw.return_node != nodes.len - 1) return error.InvalidFloatSignature;
-        if (nodes[raw.return_node].op == .if_f32) try checkConditional(nodes, raw.return_node, .f32) else try checkRegion(nodes, 0, raw.return_node, false, .f32);
+        if (parameters.len != 2 or result != fp.? or raw.return_node != nodes.len - 1) return error.InvalidFloatSignature;
+        if (nodes[raw.return_node].op.isConditional()) try checkConditional(nodes, raw.return_node, fp.?) else try checkRegion(nodes, 0, raw.return_node, false, fp.?);
     }
     if (signed) {
         if (parameters.len != 2 or result != .i32 or raw.return_node != nodes.len - 1) return error.InvalidSignedSignature;
@@ -579,4 +593,28 @@ test "V7 refuses integer predicate and cross-region operand" {
     nodes[2].op = c.ZDAS_OP_FCMP_OLT;
     nodes[5].lhs = 0;
     try testing.expectError(error.CrossRegionOperand, ingestFloat(testing.allocator, &raw));
+}
+
+test "V8 retains all binary64 constant bits without contaminating V7" {
+    var nodes = [_]c.zdas_expr_v1{
+        .{ .op = c.ZDAS_OP_PARAM, .type_tag = c.ZDAS_TYPE_F64, .lhs = 0, .rhs = 0, .line = 0, .column = 0, .immediate = 0 },
+        .{ .op = c.ZDAS_OP_CONST_F64, .type_tag = c.ZDAS_TYPE_F64, .lhs = 0, .rhs = 0, .line = 0, .column = 0, .immediate = 0xfff854321fedcba9 },
+        .{ .op = c.ZDAS_OP_FADD, .type_tag = c.ZDAS_TYPE_F64, .lhs = 0, .rhs = 1, .line = 0, .column = 0, .immediate = 0 },
+    };
+    const args = [_]u32{ c.ZDAS_TYPE_F64, c.ZDAS_TYPE_F64 };
+    var raw = rawFixture();
+    raw.abi_version = c.ZDAS_BRIDGE_V8;
+    raw.result_type = c.ZDAS_TYPE_F64;
+    raw.parameter_types = &args;
+    raw.nodes = &nodes;
+    try testing.expectError(error.UnsupportedVersion, ingestFloat(testing.allocator, &raw));
+    var fun = try ingestDouble(testing.allocator, &raw);
+    defer fun.deinit(testing.allocator);
+    try testing.expectEqual(@as(u64, 0xfff854321fedcba9), fun.nodes[1].bits64);
+    try testing.expectEqual(@as(u32, 0), fun.nodes[1].immediate);
+    nodes[1].op = c.ZDAS_OP_CONST_F32;
+    try testing.expectError(error.UnsupportedOperation, ingestDouble(testing.allocator, &raw));
+    nodes[1].op = c.ZDAS_OP_CONST_F64;
+    nodes[2].op = c.ZDAS_OP_MUL_WRAP;
+    try testing.expectError(error.UnsupportedOperation, ingestDouble(testing.allocator, &raw));
 }

@@ -14,7 +14,7 @@ other than stock != is exposed.
 The pinned analyzed adapter accepts exact resolved builtin identity
 ($ module, policy-based, no effects/traps, correct F32 argument/result
 declarations, exact AOT names) and reads only proved by-value argument
-identity or typed float constants. No re-parsing. No F64, division,
+identity or typed float constants. No re-parsing. V7 itself rejects F64 (subsequently supported separately in [V8](BRIDGE_V8.md)); no division,
 modulo, conversion, effects, arbitrary calls, nested conditional or
 unsupported shape. All selected exports preflight before callbacks.
 Unsupported F32 shapes refuse in strict **and** hybrid runner mode.
@@ -52,10 +52,11 @@ for the separate earlier hand-authored IR baseline.
   and restores 4+6, 1,024+1,536 real native calls, both entire 256-row
   outputs byte-for-byte the stock CLI output, zero fallback.
 - Five actual compile-valid refused exports: division, conversion,
-  effects, F64, nested conditional. The source probe refuses before
-  consuming any export even if one eligible export precedes it; runner
-  strict/hybrid each refuse before provider build/install or main, 10
-  refusal executions per provider.
+  effects, F64 (V7-specific exporter), nested conditional. The source probe refuses before
+  consuming any export even if one eligible export precedes it. Current
+  runner uses the unsupported mixed F32/F64 signature in place of pure
+  F64 (now supported by V8); strict/hybrid still each refuse before
+  provider build/install or main, 10 refusal executions per provider.
 - Version/tag isolation, raw negative-zero constant, out-of-range immediate,
   misplaced root, integer predicate and cross-region malformed records
   have explicit tests. All 20 bridge tests passed; managed suite remained

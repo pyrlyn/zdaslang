@@ -52,4 +52,6 @@ Narrow [source-derived pure AOT feasibility](docs/AOT_PURE_FEASIBILITY.md) now a
 
 [Signed V6 scalar/branch](docs/BRIDGE_V6.md) now verifies I32(I32,I32) wrapping arithmetic and signed/equality comparisons on 416 actual stock boundary cases per provider, plus real Context runner sign ABI. Division/modulo/shift/casts/effects remain refused; no general overflow-trap or performance claim.
 
-[Float V7 scalar/branch](docs/BRIDGE_V7.md) adds experimental F32(F32,F32) on tested Apple AArch64 with no fastmath: exact raw-bit stock interpreter parity on ten real analyzed exports ×256 inputs for each provider, and actual Context installs/restores. F64, division, arbitrary conversion/effects and unsupported predicates remain refused.
+[Float V7 scalar/branch](docs/BRIDGE_V7.md) adds experimental F32(F32,F32) on tested Apple AArch64 with no fastmath: exact raw-bit stock interpreter parity on ten real analyzed exports ×256 inputs for each provider, and actual Context installs/restores. Division, arbitrary conversion/effects and unsupported predicates remain refused.
+
+[Float V8 binary64 scalar/branch](docs/BRIDGE_V8.md) adds F64(F64,F64) under the same strict Apple AArch64 gate and real typed source/Context checks. Each provider matches 2,560 additional raw binary64 stock results; mixed F64/F32 caught panic restores both installed mappings. No wider FP environment or performance claims.
