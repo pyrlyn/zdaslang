@@ -159,6 +159,17 @@ pub fn build(b: *std.Build) void {
     bridge_tests.root_module.addCSourceFile(.{ .file = b.path("src/bridge_fixture.c"), .flags = &.{"-std=c11"} });
     const test_step = b.step("test", "Run the bridge validation tests");
     test_step.dependOn(&b.addRunArtifact(bridge_tests).step);
+    const managed_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bridge_managed.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const managed_test_step = b.step("test-managed-v5", "Run allocation-free synthetic V5 ownership validation");
+    const managed_run = b.addRunArtifact(managed_tests);
+    managed_test_step.dependOn(&managed_run.step);
+    test_step.dependOn(&managed_run.step);
 }
 
 fn trim(s: []const u8) []const u8 {
