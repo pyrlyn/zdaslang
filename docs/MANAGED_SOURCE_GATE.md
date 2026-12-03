@@ -81,3 +81,23 @@ The new fixed-size `bridge_managed_v5.h` and `bridge_managed.zig` specify and ch
 Reproduce with `zig test src/bridge_managed.zig` or project `zig build test-managed-v5 -j1 -Dllvm-config=.../llvm-config`; suite included in ordinary bridge tests. No ZGC library required.
 
 Verified on arm64 macOS / Zig 0.17.1: standalone four V5 tests passed, C11 and C++17 header static layout checks passed, integrated bridge build 6/6 steps successful (four new V5 tests passed, existing scalar ABI suite cached). No collector requested by these tests; zero synthetic execution-hook calls across rejected cases, one after valid complete validation. This is not a source execution, memory allocator or speed result.
+
+## Real typed V5 snapshot, still no execution (2026-12-03)
+
+Added a deliberately narrower source fixture, `fixtures/managed_source_minimal.das`: exact six-statement linear body (new one U32 cell from arg0; alias; SetAdd field with arg1; capture scalar alias read; explicit delete; return captured scalar). Unlike the original memory oracle there is no panic guard or scoped helper. The ordinary successful result is structurally a+b modulo 2^32, but this slice does **not** run either stock or managed execution.
+
+The opt-in diagnostic entry `zdas_frontend_managed_export_v5` compiles/analyzes the trusted local source with pinned compiler, proves this specific analyzed shape using exact variable and declaration identities, rejects any different block length/finalList, allocation-on-stack, non-single POD layout or constructor hook, checks the actual ExprAscend/ExprMakeStruct fields and initializer, alias nonescape via exact whole-body use pattern, resolved SetAdd policy builtin/signature/binding, fieldRef and U32 result. The generated pointer finalizer is traversed structurally (exact null comparison, nested generated structure finalizer which must be one MemZero of its same argument, native delete, no-promotion null copy of the same pointer). A declaration being generated is not sufficient. The analyzed write field has underClone=true for SetAdd; the generated null copy has no_promotion and its destination underClone=true; these exact pinned flags are accepted only at those operations. The proof is intentionally brittle and exact, not whole-language ownership/escape analysis. A different shape (including old fixture) stays refused. Source macros/other frontend effects beyond these trusted local fixtures are not a supported input scope.
+
+After the complete proof, nine ordinary-path pointer-free V5 records are returned: alloc/borrow/load owner/add/store/load alias/end borrow/drop/return. Independent Zig verifier receives the copied value snapshot via a tiny proof-only C ABI, checks expected pinned function ID and 1 allocation/1 drop/peak1 abstract count. The Python harness additionally checks exact header (544 bytes, 9 records, identity 10613131795583708796), operation/operand sequence and zero unused records. No managed allocator or Context installed, no callback, no runtime execution. These are abstract event counts, not observed RC events. All rejection paths in the harness return an all-zero snapshot.
+
+```sh
+# Existing isolated pinned adapter (no upstream rebuild necessary)
+cmake --build .probe-frontend-build --target zdaslang_frontend --parallel 1
+# macOS syntax; use .so output name on Linux
+zig build-lib src/managed_verify_probe.zig -dynamic -lc -femit-bin=.probe-2/libzdas_managed_verify.dylib
+python3 scripts/managed_source_proof.py .probe-frontend-build/bridge-lib/libzdaslang_frontend.dylib .probe-2/libzdas_managed_verify.dylib .probe-upstream-3549930 fixtures/managed_source_minimal.das
+```
+
+Actual arm64 macOS/Zig 0.17.1 results: two compile/analyze source positives (original and renamed type/field/local identities), each independently verified by Zig; seven compile-valid semantic refusals (extra field, print, post-delete alias read, guard/panic, user-defined finalizer, wrong mutation argument, original scoped/panic memory fixture); one compile failure (wrong return type). All expected statuses passed; no source execution, no new ZGC count or parity result. User-defined finalizer was declined by actual generated pointer-finalizer body structure, not source name matching. Refusal is a property of this exact test gate, not a general source security boundary.
+
+**Next gate before any execution**: ordinary-path proof does not establish allocation failure/stock panic and unwind semantics, nor full cleanup behavior outside the exact explicit-delete shape. Establish an explicit managed executor contract and error/OOM behavior on independently controlled fixtures, or leave execution disabled. Keep current stock runtime memory paths unchanged. No AOT or performance claim.

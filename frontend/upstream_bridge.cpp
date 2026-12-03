@@ -1,6 +1,7 @@
 // Narrow, fail-closed adapter for pinned Daslang 3549930. No parser or inference
 // in this file. The interpreter oracle executes the exact upstream Program.
 #include "frontend_dispatch_v4.h"
+#include "bridge_managed_v5.h"
 #include "daScript/daScript.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_const_visitor.h"
@@ -581,6 +582,181 @@ struct ManagedInventory final : ConstVisitor {
     }
 };
 
+// Exact six-statement typed proof for the minimal explicit-owner fixture.
+// Success establishes only the ordinary-path record shape; no execution,
+// allocator substitution, OOM/error equivalence, general AST support.
+struct ManagedSourceProof {
+    const Structure *cell = nullptr;
+    const Module *module = nullptr;
+    const char *reason = "unsupported managed body";
+    bool reject(const char *why) { reason = why; return false; }
+    static bool shape(const TypeDecl *t, Type kind) {
+        return t && t->baseType==kind && !t->temporary && !t->smartPtr && !t->smartPtrNative &&
+            !t->annotation && !t->secondType && t->argTypes.empty();
+    }
+    bool cellType(const TypeDecl *t) const {
+        return shape(t,Type::tStructure) && t->structType==cell && !t->firstType;
+    }
+    bool pointer(const TypeDecl *t) const {
+        return shape(t,Type::tPointer) && cellType(t->firstType);
+    }
+    static const ExprBlock *block(const Expression *e,size_t count) {
+        if(!exact(e,"ExprBlock")) return nullptr;
+        const auto b=static_cast<const ExprBlock *>(e);
+        return b->list.size()==count && b->finalList.empty() && b->arguments.empty() &&
+            !b->isClosure && !b->copyOnReturn && !b->moveOnReturn ? b : nullptr;
+    }
+    static const Variable *local(const Expression *e) {
+        if(!exact(e,"ExprLet")) return nullptr;
+        const auto l=static_cast<const ExprLet *>(e);
+        if(l->letFlags || l->variables.size()!=1) return nullptr;
+        const auto v=l->variables[0];
+        return v && !v->inScope && !v->generated && v->init && !v->type->ref ? v : nullptr;
+    }
+    static bool var(const Expression *e,const Variable *v,bool arg,bool write,bool r2v,bool under_clone=false) {
+        if(!exact(e,"ExprVar")) return false;
+        const auto x=static_cast<const ExprVar *>(e);
+        return x->variable==v && x->argument==arg && x->local!=arg && !x->block &&
+            x->underClone==under_clone && x->write==write && x->r2v==r2v;
+    }
+    static bool argRead(const Expression *e,const Function *fn,int i) {
+        return var(e,fn->arguments[i],true,false,true) && uint_type(e->type) &&
+            static_cast<const ExprVar *>(e)->argumentIndex==i;
+    }
+    static bool nullPtr(const Expression *e) {
+        return exact(e,"ExprConstPtr") && shape(e->type,Type::tPointer) &&
+            static_cast<const ExprConstPtr *>(e)->getValue()==nullptr &&
+            !static_cast<const ExprConstPtr *>(e)->isSmartPtr;
+    }
+    static bool builtin(const Function *fn,const char *name,const char *aot,bool effects) {
+        return fn && fn->module==Module::require("$") && fn->builtIn && !fn->interopFn &&
+            !fn->callBased && fn->name==name && fn->getAotBasicName()==aot &&
+            fn->hasObservableEffects()==effects && !fn->mayRaise() && fn->arguments.size()==2;
+    }
+    bool field(const Expression *e,const Variable *v,bool write) const {
+        if(!exact(e,"ExprField") || !uint_type(e->type,true)) return false;
+        const auto f=static_cast<const ExprField *>(e);
+        return f->fieldRef.owner==cell && f->fieldRef.index==0 && f->name==cell->fields[0].name &&
+            f->write==write && f->underClone==write && !f->annotation && !f->unsafeDeref &&
+            f->value && pointer(f->value->type) && var(f->value,v,false,write,true);
+    }
+    bool finalizeDecl(const Function *f) const {
+        return f && f->module==module && f->generated && !f->builtIn && !f->generator &&
+            !f->lambda && !f->isClassMethod && !f->interopFn && f->name=="finalize" &&
+            f->annotations.empty() && f->result && f->result->isVoid() && f->arguments.size()==1 &&
+            f->useGlobalVariables.empty();
+    }
+    bool structFinalize(const Function *f) {
+        if(!finalizeDecl(f) || f->mayRaise() || !cellType(f->arguments[0]->type)) return false;
+        const auto b=block(f->body,1);
+        if(!b || !exact(b->list[0],"ExprMemZero")) return false;
+        const auto z=static_cast<const ExprMemZero *>(b->list[0]);
+        return z->arguments.size()==1 && var(z->arguments[0],f->arguments[0],true,true,false) &&
+            cellType(z->arguments[0]->type);
+    }
+    bool pointerFinalize(const Function *f) {
+        if(!finalizeDecl(f) || !pointer(f->arguments[0]->type) || !f->arguments[0]->type->ref) return reject("pointer finalizer declaration");
+        const auto self=f->arguments[0];
+        const auto b=block(f->body,1);
+        if(!b || !exact(b->list[0],"ExprIfThenElse")) return reject("pointer finalizer block");
+        const auto branch=static_cast<const ExprIfThenElse *>(b->list[0]);
+        if(branch->if_false || branch->isStatic || !exact(branch->cond,"ExprOp2")) return reject("pointer finalizer branch");
+        const auto test=static_cast<const ExprOp2 *>(branch->cond);
+        if(test->op!="!=" || !builtin(test->func,"!=","NotEqu",false) ||
+                !bool_type(test->type) || !var(test->left,self,true,false,true) ||
+                !pointer(test->left->type) || !nullPtr(test->right)) return reject("pointer finalizer null comparison");
+        const auto body=block(branch->if_true,3);
+        if(!body || !exact(body->list[0],"ExprCall") || !exact(body->list[1],"ExprDelete") ||
+                !exact(body->list[2],"ExprCopy")) return reject("pointer finalizer true block");
+        const auto call=static_cast<const ExprCall *>(body->list[0]);
+        if(call->arguments.size()!=1 || !exact(call->arguments[0],"ExprPtr2Ref") || !structFinalize(call->func)) return reject("structure finalizer identity");
+        const auto ptr=static_cast<const ExprPtr2Ref *>(call->arguments[0]);
+        if(!cellType(ptr->type) || !var(ptr->subexpr,self,true,true,true) || !pointer(ptr->subexpr->type)) return reject("structure finalizer argument identity");
+        const auto del=static_cast<const ExprDelete *>(body->list[1]);
+        if(!del->native || del->sizeexpr || !var(del->subexpr,self,true,true,false) || !pointer(del->subexpr->type)) return reject("native pointer delete identity");
+        const auto copy=static_cast<const ExprCopy *>(body->list[2]);
+        return (!copy->func && copy->op=="=" && copy->copyFlags==8 &&
+            var(copy->left,self,true,true,false,true) && pointer(copy->left->type) && nullPtr(copy->right)) || reject("pointer null copy identity");
+    }
+    bool prove(const Function *fn,zdas_managed_v5 &out) {
+        if(!fn || !fn->exports || fn->builtIn || fn->generated || fn->generator || fn->lambda ||
+                fn->isClassMethod || fn->copyOnReturn || fn->moveOnReturn || fn->useGlobalVariables.size() ||
+                fn->arguments.size()!=2 || !uint_type(fn->result) || !uint_type(fn->arguments[0]->type) ||
+                !uint_type(fn->arguments[1]->type)) return reject("unsupported managed signature");
+        module=fn->module;
+        const auto b=block(fn->body,6);
+        if(!b) return reject("requires exact six-statement linear body without finalList");
+        const auto owner=local(b->list[0]), alias=local(b->list[1]), first=local(b->list[3]);
+        if(!owner || !alias || !first || owner==alias || owner==first || alias==first ||
+                !exact(owner->init,"ExprAscend")) return reject("unsupported ownership declarations");
+        const auto ascend=static_cast<const ExprAscend *>(owner->init);
+        if(ascend->allocate_on_stack || !exact(ascend->subexpr,"ExprMakeStruct")) return reject("requires heap POD initializer");
+        const auto make=static_cast<const ExprMakeStruct *>(ascend->subexpr);
+        cell=make->makeType ? make->makeType->structType : nullptr;
+        if(!cell || cell->module!=module || cell->fields.size()!=1 || cell->getSizeOf64()!=4 ||
+                cell->getAlignOf()!=4 || cell->parent || cell->isClass || cell->persistent || cell->isLambda ||
+                cell->cppLayout || cell->circular || cell->generator || !cell->annotations.empty() ||
+                cell->hasUserConstructor() || cell->hasUserFinalizer() || cell->hasDefaultInitializer)
+            return reject("not one ordinary U32 POD field");
+        const auto &f=cell->fields[0];
+        if(!uint_type(f.type) || f.offset!=0 || f.init || !f.annotation.empty() ||
+                f.moveSemantics || f.parentType || f.capturedRef || f.inherited || f.doNotDelete ||
+                !cellType(make->type) || make->constructor || make->block || make->structs.size()!=1 || make->structs[0]->size()!=1)
+            return reject("unsupported exact POD initializer/field");
+        const auto init=(*make->structs[0])[0];
+        if(init->flags || init->tag || init->name!=f.name || !argRead(init->value,fn,0) ||
+                !pointer(ascend->type) || !pointer(owner->type) || owner->type->constant ||
+                !pointer(alias->type) || !alias->type->constant || !pointer(alias->init->type) ||
+                !var(alias->init,owner,false,false,false)) return reject("initializer or alias identity mismatch");
+        if(!exact(b->list[2],"ExprOp2")) return reject("unsupported mutation");
+        const auto add=static_cast<const ExprOp2 *>(b->list[2]);
+        if(add->op!="+=" || !builtin(add->func,"+=","SetAdd",true) || !add->func->policyBased ||
+                !uint_type(add->func->arguments[0]->type,true) || !add->func->arguments[0]->type->ref ||
+                !uint_type(add->func->arguments[1]->type) || !field(add->left,owner,true) ||
+                !argRead(add->right,fn,1)) return reject("unsupported mutation identity");
+        if(!uint_type(first->type) || !first->type->constant || !field(first->init,alias,false))
+            return reject("alias read identity mismatch");
+        if(!exact(b->list[4],"ExprCall")) return reject("requires explicit resolved finalize");
+        const auto del=static_cast<const ExprCall *>(b->list[4]);
+        if(del->arguments.size()!=1 || !var(del->arguments[0],owner,false,true,false) ||
+                !pointer(del->arguments[0]->type)) return reject("unsupported finalize argument");
+        if(!pointerFinalize(del->func)) return false;
+        if(!exact(b->list[5],"ExprReturn")) return reject("requires single terminal scalar return");
+        const auto ret=static_cast<const ExprReturn *>(b->list[5]);
+        if(ret->returnFlags || !var(ret->subexpr,first,false,false,true) || !uint_type(ret->subexpr->type))
+            return reject("late alias or unsupported return");
+        // Only after every relevant node is checked. No arbitrary AST execution.
+        out={};
+        out.abi_version=ZDAS_MANAGED_V5; out.struct_size=sizeof(out);
+        out.signature=ZDAS_MANAGED_U32_PAIR; out.object_kind=ZDAS_MANAGED_POD_U32;
+        out.function_id=fn->getMangledNameHash();
+        const zdas_managed_record_v5 records[]={
+            {ZDAS_MANAGED_ALLOC,0,0,0},{ZDAS_MANAGED_BORROW,0,0,0},
+            {ZDAS_MANAGED_LOAD_OWNER,2,0,0},{ZDAS_MANAGED_ADD_WRAP,3,2,1},
+            {ZDAS_MANAGED_STORE,0,3,0},{ZDAS_MANAGED_LOAD_ALIAS,4,0,0},
+            {ZDAS_MANAGED_END_BORROW,0,0,0},{ZDAS_MANAGED_DROP,0,0,0},
+            {ZDAS_MANAGED_RETURN,0,4,0}
+        };
+        out.count=sizeof(records)/sizeof(records[0]);
+        std::memcpy(out.records,records,sizeof(records));
+        return true;
+    }
+};
+
+int managed_export(const char *script,zdas_managed_v5 &out,char *diag,size_t cap) {
+    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
+    const auto program=compileDaScript(script,access,logs,modules);
+    if(!program || program->failed()) {
+        diagnostic(diag,cap,program && !program->errors.empty()?program->errors[0].what.c_str():"compile failed");
+        return ZDAS_FRONTEND_COMPILE_FAILED;
+    }
+    ManagedSourceProof proof;
+    if(!proof.prove(program->getThisModule()->findUniqueFunction("zdas_memory_checksum"),out)) {
+        diagnostic(diag,cap,proof.reason); return ZDAS_FRONTEND_EXPORT_REFUSED;
+    }
+    diagnostic(diag,cap,"ordinary-path V5 snapshot only; execution disabled"); return ZDAS_FRONTEND_OK;
+}
+
 int managed_inventory(const char *script, char *diag, size_t cap) {
     TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
     const auto program=compileDaScript(script,access,logs,modules);
@@ -1028,4 +1204,16 @@ extern "C" ZDAS_EXPORT int zdas_frontend_managed_inventory(const char *root, con
         return managed_inventory(script,diag,cap);
     } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
     catch(...) { diagnostic(diag,cap,"unexpected inventory host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_managed_export_v5(const char *root,const char *script,
+        zdas_managed_v5 *out,char *diag,size_t cap) {
+    if(!out || !root || !*root || !script || !*script || invoked.exchange(true)) {
+        diagnostic(diag,cap,"invalid/duplicate managed export invocation"); return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    *out={};
+    try { setDasRoot(root); register_builtin_modules(); Module::Initialize(); Shutdown cleanup;
+        return managed_export(script,*out,diag,cap);
+    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
+    catch(...) { diagnostic(diag,cap,"unexpected managed export error"); return ZDAS_FRONTEND_HOST_ERROR; }
 }
