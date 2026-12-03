@@ -102,7 +102,7 @@ Actual arm64 macOS/Zig 0.17.1 results: two compile/analyze source positives (ori
 
 **Next gate before any execution**: ordinary-path proof does not establish allocation failure/stock panic and unwind semantics, nor full cleanup behavior outside the exact explicit-delete shape. Establish an explicit managed executor contract and error/OOM behavior on independently controlled fixtures, or leave execution disabled. Keep current stock runtime memory paths unchanged. No AOT or performance claim.
 
-## Executor safety gate: blocked by actual pinned allocator failure contract
+## Historical executor safety gate: blocked by original pinned allocator failure contract
 
 Read-only review of the exact linked ZGC candidate `25d2cc4af5c139c217bfca88549cc734dc5f0ed8` shows that its nominal optional-pointer RC export **does not return null on real host allocation failure**:
 
@@ -121,3 +121,7 @@ python3 scripts/managed_stock_limit.py .probe-frontend-build/bridge-lib/libzdasl
 **Decision:** do not enable a V5 record executor or actual-source ZGC run at this pinned collector revision. Injecting a synthetic failure before alloc or after a borrow is useful for a future test of local ownership rollback, but it cannot exercise or account for the real fatal noreturn API, and leakcheck counters advance before host allocation. We already proved ordinary successful RC ownership and synthetic error-scope cleanup in the standalone managed-store probe; do not conflate that with real allocator failure handling. No new executor, no managed execution, no stock OOM/exception parity, no global heap substitutions.
 
 Unblock with a reviewed ZGC revision (or separately approved narrow upstream library change) exporting a genuinely fallible transactional allocation entrypoint that returns status/null with no region/leak counters changed on failed allocation and no trap/unwind; preserve behavior of existing fatal API for its users. Test allocator failure through a bounded injected allocator in isolated process, no system OOM. Once fallible API exists, an isolated executor can copy and verify the immutable V5 records, maintain bounded owner/borrow ledgers, close borrows then release owners on structured failures, test injected fail-before-allocate and fail-after-every-state-transition with exact actual instrumentation and no live count, return an ordinary C ABI status, and then establish successful minimal-source parity and source-specific failure mapping separately. A caller must never longjmp/throw through the Zig frame; any stock error raising is performed only after executor cleanup and return. No automatic fallback/re-execution after managed side effects.
+
+## Fallible RC gate resolved separately
+
+The old allocator blocker was resolved by owner-approved ZGC [#30](https://github.com/pyrlyn/zgc/pull/30), merged as `426c62c76416a560e568f7e190f3bf2186f67da9`; its exact PR head passed the full Linux/macOS four-mode CI. The [isolated V5 managed executor](MANAGED_EXECUTOR_V5.md) now verifies and executes this exact minimal source shape, including real controlled allocation failure and cleanup before stock-side exception mapping. The original compile-only diagnostic entry is unchanged and performs no execution. Normal JIT/Context dispatch remains unchanged, and no arbitrary stock heap or pointer is imported.

@@ -10,3 +10,4 @@
 #include "frontend_float_v7.h"
 #include "bridge_v8.h"
 #include "frontend_double_v8.h"
+#include "frontend_managed_exec_v5.h"

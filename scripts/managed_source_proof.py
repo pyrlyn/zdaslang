@@ -48,15 +48,8 @@ def single(adapter, verifier, root, fixture, expected):
     print("  Zig V5 verify: balanced alloc/drop 1/1, peak 1; NO execution")
 
 
-def main():
-    if len(sys.argv) == 7 and sys.argv[1] == "single":
-        single(*(Path(s).resolve(strict=True) for s in sys.argv[2:6]), int(sys.argv[6]))
-        return
-    if len(sys.argv) != 5:
-        sys.exit("usage: managed_source_proof.py <adapter> <verifier> <pinned root> <minimal fixture>")
-    adapter, verifier, root, fixture = (Path(s).resolve(strict=True) for s in sys.argv[1:])
-    source = fixture.read_text()
-    variants = {
+def fixture_variants(source):
+    return {
         "renamed": (source.replace("ManagedCell", "OtherCell").replace("owner", "owned")
                     .replace("alias", "borrowed").replace("value", "item"), 0),
         "extra_field": (source.replace("value : uint", "value : uint\n    extra : uint = 0u"), 3),
@@ -67,6 +60,17 @@ def main():
         "wrong_argument": (source.replace("owner.value += b", "owner.value += a"), 3),
         "compile_error": (source.replace("return first", 'return "not a uint"'), 2),
     }
+
+
+def main():
+    if len(sys.argv) == 7 and sys.argv[1] == "single":
+        single(*(Path(s).resolve(strict=True) for s in sys.argv[2:6]), int(sys.argv[6]))
+        return
+    if len(sys.argv) != 5:
+        sys.exit("usage: managed_source_proof.py <adapter> <verifier> <pinned root> <minimal fixture>")
+    adapter, verifier, root, fixture = (Path(s).resolve(strict=True) for s in sys.argv[1:])
+    source = fixture.read_text()
+    variants = fixture_variants(source)
     def run(path, expected):
         subprocess.run([sys.executable, __file__, "single", str(adapter), str(verifier),
                         str(root), str(path), str(expected)], check=True)

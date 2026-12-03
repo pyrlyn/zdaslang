@@ -1,5 +1,5 @@
-//! V5 allocation-free abstract-state verifier for synthetic managed records.
-//! No AST producer, no runtime/collector link. Callers must verify once before
+//! V5 allocation-free abstract-state verifier for managed records.
+//! Independent of frontend, no runtime/collector link. Callers must verify once before
 //! any execution; successful verification is not proof of source equivalence.
 const std = @import("std");
 
@@ -19,7 +19,7 @@ comptime {
     if (@sizeOf(Record) != 16 or @offsetOf(Raw, "function_id") != 24 or @offsetOf(Raw, "records") != 32 or @sizeOf(Raw) != 544)
         @compileError("wrong managed V5 layout");
 }
-const Op = enum(u32) {
+pub const Op = enum(u32) {
     alloc = 1,
     borrow = 2,
     load_owner = 3,
@@ -157,10 +157,10 @@ pub fn verify(raw: *const Raw, expected_function_id: u64) !Summary {
     return error.MissingReturn;
 }
 
-fn rec(op: Op, dst: u32, lhs: u32, rhs: u32) Record {
+pub fn rec(op: Op, dst: u32, lhs: u32, rhs: u32) Record {
     return .{ .opcode = @backingInt(op), .dst = dst, .lhs = lhs, .rhs = rhs };
 }
-fn fixture() Raw {
+pub fn fixture() Raw {
     // Mirrors inventoried operations, not a translation of the actual AST.
     // Borrow is ended at the proven last read; scope cleanup after scalar read.
     const records = [_]Record{

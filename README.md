@@ -26,7 +26,7 @@ scripts/frontend_probe.sh /isolated/pinned/upstream /path/to/llvm-config /new/ou
 
 This uses stock parser/inference/interpreter (not upstream LLVM), a small C++ adapter, and the Zig LLVM consumer. It is a functional probe, not an optimized baseline or generalized embedding API. No real-source AOT or performance advantage is claimed.
 
-Enable the pinned optional ZJIT comparator with `ZDAS_ZJIT_PROVIDER=true scripts/frontend_probe.sh ...`. It uses the same validated typed records and checks its result against the interpreter; a native failure cannot hide behind LLVM. Default remains LLVM-only. The [ZGC contract](docs/ZGC_CONTRACT.md) records stock linear/persistent lifetime tests and an opt-in standalone managed POD `gc-rc` proof (actual alloc/free counts balanced, no stock heap change). It is not linked into normal JIT/Context executables.
+Enable the pinned optional ZJIT comparator with `ZDAS_ZJIT_PROVIDER=true scripts/frontend_probe.sh ...`. It uses the same validated typed records and checks its result against the interpreter; a native failure cannot hide behind LLVM. Default remains LLVM-only. The [ZGC contract](docs/ZGC_CONTRACT.md) records stock linear/persistent lifetime tests and an opt-in standalone managed POD `gc-rc` proof (actual alloc/free counts balanced, no stock heap change). It is not linked into normal JIT/Context executables. The separate [V5 managed record executor](docs/MANAGED_EXECUTOR_V5.md) additionally proves one exact analyzed POD shape and controlled allocation failure through the merged fallible RC API, without replacing the stock heap.
 
 ## Attribution
 
@@ -55,3 +55,5 @@ Narrow [source-derived pure AOT feasibility](docs/AOT_PURE_FEASIBILITY.md) now a
 [Float V7 scalar/branch](docs/BRIDGE_V7.md) adds experimental F32(F32,F32) on tested Apple AArch64 with no fastmath: exact raw-bit stock interpreter parity on ten real analyzed exports ×256 inputs for each provider, and actual Context installs/restores. Division, arbitrary conversion/effects and unsupported predicates remain refused.
 
 [Float V8 binary64 scalar/branch](docs/BRIDGE_V8.md) adds F64(F64,F64) under the same strict Apple AArch64 gate and real typed source/Context checks. Each provider matches 2,560 additional raw binary64 stock results; mixed F64/F32 caught panic restores both installed mappings. No wider FP environment or performance claims.
+
+Optional [V5 managed executor](docs/MANAGED_EXECUTOR_V5.md) uses the merged ZGC fallible plain-RC pin and explicit Darwin test-only malloc refusal. Verified exact source POD behavior and cleanup, not a normal JIT feature or a general memory/GC replacement.

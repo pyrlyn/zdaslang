@@ -3,10 +3,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Prototype only. Pointer-free fixed-size target-local ABI; no AST producer.
+/* Opt-in proof ABI. Pointer-free fixed-size target-local records; exact
+ * separate analyzed-source gate, not the normal Context JIT/heap.
  * Inputs scalar 0,1 are U32, all scalar definitions are single assignment.
  * Owner/alias/scalar namespaces are distinct; owner & alias slots never reuse.
- * No arbitrary calls, branches, pointer escapes/assignment or GC execution. */
+ * No arbitrary calls, branches, pointer escapes/assignment or global GC replacement. */
 enum {
     ZDAS_MANAGED_V5 = 5,
     ZDAS_MANAGED_U32_PAIR = 1,

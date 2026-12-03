@@ -5,6 +5,7 @@
 #include "frontend_float_v7.h"
 #include "frontend_double_v8.h"
 #include "bridge_managed_v5.h"
+#include "frontend_managed_exec_v5.h"
 #include "daScript/daScript.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_const_visitor.h"
@@ -1099,6 +1100,98 @@ int managed_export(const char *script,zdas_managed_v5 &out,char *diag,size_t cap
     diagnostic(diag,cap,"ordinary-path V5 snapshot only; execution disabled"); return ZDAS_FRONTEND_OK;
 }
 
+// Opt-in managed execution only after the exact existing source proof.
+// This never installs a JIT node or replaces the stock Context's heap.
+int managed_execute_probe(const char *script,bool persistent,zdas_managed_exec_consumer_v5 consume,
+        void *user,zdas_managed_exec_summary_v5 &summary,char *diag,size_t cap) {
+    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
+    CodeOfPolicies policies; policies.persistent_heap=persistent;
+    const auto program=compileDaScript(script,access,logs,modules,policies);
+    const auto fail=[&](const char *why,int status) {diagnostic(diag,cap,why);return status;};
+    if(!program || program->failed()) return fail(program && !program->errors.empty()?program->errors[0].what.c_str(): "compile failed",ZDAS_FRONTEND_COMPILE_FAILED);
+    auto mod=program->getThisModule();
+    auto ast=mod->findUniqueFunction("zdas_memory_checksum");
+    ManagedSourceProof proof;
+    zdas_managed_v5 snapshot{};
+    if(!ast || ast->module!=mod || !proof.prove(ast,snapshot))
+        return fail(proof.reason?proof.reason:"missing managed export",ZDAS_FRONTEND_EXPORT_REFUSED);
+    // Expected id derives from the independently held analyzed declaration.
+    const auto id=ast->getMangledNameHash();
+    Context ctx(program->getContextStackSize());
+    if(!simulateProgram(program,ctx,logs) || !ctx.heap || ctx.persistent!=persistent)
+        return fail("stock heap/simulation unavailable",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    bool unique=false;
+    auto fn=ctx.findFunction("zdas_memory_checksum",unique);
+    const auto alloc=ctx.heap->getTotalAllocations(),freed=ctx.heap->getTotalFrees();
+    const auto bytes=ctx.heap->getTotalBytesAllocated(),deleted=ctx.heap->getTotalBytesDeleted();
+    const auto live=ctx.heap->bytesAllocated();
+    Exported oracle;
+    if(!unique || !oracle.oracle(ctx,modules,fn))
+        return fail(oracle.reason?oracle.reason:"stock oracle unavailable",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    summary.stock_allocations=ctx.heap->getTotalAllocations()-alloc;
+    summary.stock_frees=ctx.heap->getTotalFrees()-freed;
+    summary.stock_requested=ctx.heap->getTotalBytesAllocated()-bytes;
+    summary.stock_deleted=ctx.heap->getTotalBytesDeleted()-deleted;
+    if(summary.stock_allocations!=oracle.cases.size() || summary.stock_frees!=summary.stock_allocations ||
+       summary.stock_requested!=4*oracle.cases.size() || summary.stock_deleted!=summary.stock_requested ||
+       ctx.heap->bytesAllocated()!=live)
+        return fail("stock exact linear allocation/free mismatch",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    for(const auto &sample:oracle.cases) {
+        if(sample.result!=uint32_t(sample.a+sample.b))
+            return fail("stock independent checksum mismatch",ZDAS_FRONTEND_INTERPRETER_FAILED);
+        ++summary.stock_cases;
+    }
+    // Test the precise stock source's own logical limit failure, no real host OOM.
+    const auto limit=ctx.heap->getLimit();
+    const auto stock_alloc_before=ctx.heap->getTotalAllocations();
+    const auto stock_free_before=ctx.heap->getTotalFrees();
+    ctx.heap->setLimit(1);
+    vec4f args[2]{cast<uint32_t>::from(40),cast<uint32_t>::from(2)};
+    (void)ctx.evalWithCatch(fn,args);
+    const char *exception=ctx.getException();
+    const bool stock_oom=exception && std::strstr(exception,"out of heap memory") && std::strstr(exception,"requested 4 bytes");
+    ctx.heap->setLimit(limit);
+    ctx.clearException();
+    if(!stock_oom || ctx.heap->getTotalAllocations()!=stock_alloc_before ||
+        ctx.heap->getTotalFrees()!=stock_free_before || ctx.heap->bytesAllocated()!=live)
+        return fail("stock minimal-source limit failure mismatch",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    summary.stock_oom=1;
+    for(const auto &sample:oracle.cases) {
+        uint32_t result=0;
+        if(consume(user,&snapshot,id,sample.a,sample.b,0,&result)!=ZDAS_MANAGED_EXEC_OK || result!=sample.result)
+            return fail("managed callback result/refusal mismatch",ZDAS_FRONTEND_CONSUMER_FAILED);
+        ++summary.managed_cases;
+    }
+    // Catch solely on C++ side. The consumer always returns normally after
+    // cleanup before any stock exception machinery runs. No raw object,
+    // Context, or exception crosses its ABI. No fallback or source replay.
+    uint32_t result=0;
+    uint32_t status=ZDAS_MANAGED_EXEC_INTERNAL;
+    const bool completed=ctx.runWithCatch([&]() {
+        status=consume(user,&snapshot,id,40,2,1,&result);
+        if(status==ZDAS_MANAGED_EXEC_OOM) {
+            summary.returned_before_throw=1;
+            ctx.throw_out_of_memory(false,4,&ast->at);
+        }
+    });
+    exception=ctx.getException();
+    if(completed || status!=ZDAS_MANAGED_EXEC_OOM || result!=0 ||
+       summary.returned_before_throw!=1 || !exception || !std::strstr(exception,"out of heap memory") ||
+       !std::strstr(exception,"requested 4 bytes") || ctx.heap->bytesAllocated()!=live ||
+       ctx.heap->getTotalAllocations()!=stock_alloc_before || ctx.heap->getTotalFrees()!=stock_free_before)
+        return fail("managed failure mapping/stock heap invariant mismatch",ZDAS_FRONTEND_CONSUMER_FAILED);
+    summary.managed_oom=1;
+    ctx.clearException();
+    // Separate explicit fresh invocation, not replay/fallback of the failed call.
+    if(consume(user,&snapshot,id,40,2,0,&result)!=ZDAS_MANAGED_EXEC_OK || result!=42)
+        return fail("managed post-error fresh invocation mismatch",ZDAS_FRONTEND_CONSUMER_FAILED);
+    ++summary.retry_cases;
+    if(ctx.heap->bytesAllocated()!=live || ctx.heap->getTotalAllocations()!=stock_alloc_before ||
+       ctx.heap->getTotalFrees()!=stock_free_before)
+        return fail("stock heap changed by managed callbacks",ZDAS_FRONTEND_CONSUMER_FAILED);
+    diagnostic(diag,cap,"OK: isolated V5 ordinary path + controlled failure mapping");return ZDAS_FRONTEND_OK;
+}
+
 int managed_inventory(const char *script, char *diag, size_t cap) {
     TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
     const auto program=compileDaScript(script,access,logs,modules);
@@ -1826,4 +1919,16 @@ extern "C" ZDAS_EXPORT int zdas_frontend_double_probe_v8(const char *root,const 
         return compile_fp_probe<double>(script,names,count,consume,user,diag,cap);
     } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
     catch(...) { diagnostic(diag,cap,"double probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_managed_execute_probe_v5(const char *root,const char *script,uint32_t persistent,
+        zdas_managed_exec_consumer_v5 consume,void *user,zdas_managed_exec_summary_v5 *summary,char *diag,size_t cap) {
+    if(!root || !*root || !script || !*script || persistent>1 || !consume || !summary || invoked.exchange(true)) {
+        diagnostic(diag,cap,"invalid/duplicate managed execution probe");return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    *summary={};
+    try {setDasRoot(root);register_builtin_modules();Module::Initialize();Shutdown cleanup;
+        return managed_execute_probe(script,persistent!=0,consume,user,*summary,diag,cap);
+    } catch(const std::exception &err) {diagnostic(diag,cap,err.what());return ZDAS_FRONTEND_HOST_ERROR;}
+    catch(...) {diagnostic(diag,cap,"managed execution host error");return ZDAS_FRONTEND_HOST_ERROR;}
 }

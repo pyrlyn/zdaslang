@@ -23,9 +23,14 @@ pub fn build(b: *std.Build) void {
         break :blk dep.module("pyrlyn_jit");
     } else null;
     const zgc_step = b.step("test-zgc-managed", "Run isolated pinned ZGC RC managed-POD lifetime proof");
+    const executor_step = b.step("test-zgc-executor", "Run isolated V5 verified executor and real controlled allocator refusal");
+    const executor_build = b.step("managed-executor-probe", "Build dedicated opt-in V5 managed source probe");
+    const frontend_dir_option = b.option([]const u8, "frontend-library-dir", "Optional pinned upstream C++ adapter directory");
+    var executor_dep: ?*std.Build.Dependency = null;
     if (b.option(bool, "zgc-managed-probe", "Opt-in ZGC managed POD, never stock heap replacement") orelse false) {
         if (target.result.ptrBitWidth() != 64 or target.result.cpu.arch != b.graph.host.result.cpu.arch or target.result.os.tag != b.graph.host.result.os.tag) @panic("managed ZGC proof is 64-bit host-only");
         const dep = b.lazyDependency("zgc", .{ .target = target, .optimize = optimize, .gc = @as([]const u8, "rc"), .leakcheck = true, .pool = false, .@"plain-malloc" = false }) orelse return;
+        executor_dep = dep;
         const probe = b.addExecutable(.{
             .name = "zdaslang-zgc-managed-probe",
             .root_module = b.createModule(.{ .root_source_file = b.path("src/zgc_probe.zig"), .target = target, .optimize = optimize, .link_libc = true }),
@@ -54,6 +59,40 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    if (executor_dep != null and frontend_dir_option != null and target.result.os.tag == .macos) {
+        const dep = executor_dep.?;
+        const fault = b.addLibrary(.{
+            .name = "zdas-managed-fault",
+            .linkage = .dynamic,
+            .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+        });
+        fault.root_module.addCSourceFile(.{ .file = b.path("src/managed_fault_darwin.c"), .flags = &.{"-std=c11"} });
+        const exe = b.addExecutable(.{
+            .name = "zdaslang-managed-executor-probe",
+            .root_module = b.createModule(.{ .root_source_file = b.path("src/managed_executor_probe.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+        });
+        exe.root_module.addImport("bridge_c", bridge_c.createModule());
+        exe.root_module.addImport("kxgc", dep.module("kxgc"));
+        exe.root_module.addIncludePath(dep.path("."));
+        exe.root_module.addCSourceFile(.{ .file = b.path("src/zgc_runtime_hooks.c"), .flags = &.{ "-std=c11", "-DRT_LEAKCHECK=1" } });
+        exe.root_module.linkLibrary(dep.artifact("gc-rc"));
+        exe.root_module.linkLibrary(fault);
+        exe.root_module.addRPathSpecial("@loader_path/../lib");
+        const front = frontend_dir_option.?;
+        exe.root_module.addLibraryPath(.{ .cwd_relative = front });
+        exe.root_module.addRPath(.{ .cwd_relative = front });
+        exe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
+        executor_build.dependOn(&b.addInstallArtifact(exe, .{}).step);
+        executor_build.dependOn(&b.addInstallArtifact(fault, .{}).step);
+        const run = b.addRunArtifact(exe);
+        run.addArg("synthetic");
+        run.has_side_effects = true;
+        executor_step.dependOn(&run.step);
+    } else {
+        const err = b.addFail("managed executor probe requires -Dzgc-managed-probe=true, pinned -Dfrontend-library-dir, and Darwin controlled malloc edge");
+        executor_step.dependOn(&err.step);
+        executor_build.dependOn(&err.step);
+    }
     const probe = b.addExecutable(.{
         .name = "zdaslang-probe",
         .root_module = b.createModule(.{
@@ -70,7 +109,7 @@ pub fn build(b: *std.Build) void {
     probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
     probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
     b.installArtifact(probe);
-    if (b.option([]const u8, "frontend-library-dir", "Optional pinned upstream C++ adapter directory")) |frontend_dir| {
+    if (frontend_dir_option) |frontend_dir| {
         const want_dispatch = b.option(bool, "context-dispatch", "Build static pinned Context instrumentation probe") orelse false;
         for ([_]struct { name: []const u8, path: []const u8 }{
             .{ .name = "zdaslang-frontend-probe", .path = "src/frontend_probe.zig" },
