@@ -160,6 +160,19 @@ pub fn build(b: *std.Build) void {
     } else ctx_bench_step.dependOn(&b.addFail("benchmark-context requires -Dcontext-benchmark-adapter-dir=<static Release adapter>").step);
 
     if (zjit_module) |native| {
+        const fp = b.addExecutable(.{
+            .name = "zdaslang-float-provider-probe",
+            .root_module = b.createModule(.{ .root_source_file = b.path("src/float_provider_probe.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+        });
+        fp.root_module.addImport("llvm_c", bindings.createModule());
+        fp.root_module.addImport("pyrlyn_jit", native);
+        fp.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
+        fp.root_module.addRPath(.{ .cwd_relative = lib_dir });
+        fp.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+        b.step("float-provider-probe", "Build isolated F32 provider feasibility probe").dependOn(&b.addInstallArtifact(fp, .{}).step);
+    }
+
+    if (zjit_module) |native| {
         const zjit_probe = b.addExecutable(.{
             .name = "zdaslang-zjit-probe",
             .root_module = b.createModule(.{
