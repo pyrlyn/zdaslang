@@ -47,3 +47,5 @@ zdaslang run --jit=zjit --mode=strict --das-root=/exact/pinned/daslang --export=
 ```
 
 Use either LLVM or ZJIT; explicit strict/hybrid selection, actual stock interpreted main, restore-before-release. Trusted synchronous source and narrow pure exported scalar/branch/loop shapes only, no automatic tier selection, complete language support or managed ZGC execution.
+
+Narrow [source-derived pure AOT feasibility](docs/AOT_PURE_FEASIBILITY.md) now also emits and links actual V3 LLVM objects for two stateless C-callable kernels, compares a stock generated-header -lib host, and verifies boundary/runtime outputs. The own direct ABI omits stock Context lifecycle, so smaller closure and faster uncached library construction are not general AOT superiority; warm kernels were slower. AOT remains conditional and probe-only.

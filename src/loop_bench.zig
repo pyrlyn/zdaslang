@@ -141,6 +141,59 @@ fn runLlvm(state: *State) !void {
     dispose_jit = false;
     try orcError(llvm.LLVMOrcDisposeLLJIT(jit));
 }
+// AOT feasibility only: exact same verified source-derived V3 pair; do not
+// include stock runtime/Context wrappers in this pure C-callable object.
+fn emitAot(state: *State, path: [*c]const u8) !void {
+    var start = now();
+    if (llvm.LLVMInitializeNativeTarget() != 0 or llvm.LLVMInitializeNativeAsmPrinter() != 0) return error.UnsupportedHost;
+    const triple = llvm.LLVMGetDefaultTargetTriple();
+    defer llvm.LLVMDisposeMessage(triple);
+    const cpu = llvm.LLVMGetHostCPUName();
+    defer llvm.LLVMDisposeMessage(cpu);
+    const features = llvm.LLVMGetHostCPUFeatures();
+    defer llvm.LLVMDisposeMessage(features);
+    var target: llvm.LLVMTargetRef = null;
+    var msg: [*c]u8 = null;
+    defer if (msg != null) llvm.LLVMDisposeMessage(msg);
+    if (llvm.LLVMGetTargetFromTriple(triple, &target, &msg) != 0 or target == null) return error.UnsupportedTarget;
+    const tm = llvm.LLVMCreateTargetMachine(target, triple, cpu, features, llvm.LLVMCodeGenLevelAggressive, llvm.LLVMRelocPIC, llvm.LLVMCodeModelDefault);
+    if (tm == null) return error.TargetMachine;
+    defer llvm.LLVMDisposeTargetMachine(tm);
+    const layout = llvm.LLVMCreateTargetDataLayout(tm);
+    defer llvm.LLVMDisposeTargetData(layout);
+    const layout_text = llvm.LLVMCopyStringRepOfTargetData(layout);
+    defer llvm.LLVMDisposeMessage(layout_text);
+    const ctx = llvm.LLVMContextCreate();
+    defer llvm.LLVMContextDispose(ctx);
+    const mod = llvm.LLVMModuleCreateWithNameInContext("zdas_source_aot_probe", ctx);
+    defer llvm.LLVMDisposeModule(mod);
+    llvm.LLVMSetTarget(mod, triple);
+    llvm.LLVMSetDataLayout(mod, layout_text);
+    phase("aot_target_ns", now() - start);
+    start = now();
+    for (&state.slots, symbols) |*slot, symbol| try lowering.addLoop(state.allocator, ctx, mod, symbol, &slot.*.?);
+    try verify(mod);
+    phase("aot_lower_ns", now() - start);
+    start = now();
+    const pb = llvm.LLVMCreatePassBuilderOptions();
+    defer llvm.LLVMDisposePassBuilderOptions(pb);
+    llvm.LLVMPassBuilderOptionsSetLoopVectorization(pb, 1);
+    llvm.LLVMPassBuilderOptionsSetSLPVectorization(pb, 1);
+    llvm.LLVMPassBuilderOptionsSetLoopUnrolling(pb, 1);
+    try orcError(llvm.LLVMRunPasses(mod, "default<O3>", tm, pb));
+    try verify(mod);
+    phase("aot_optimize_ns", now() - start);
+    start = now();
+    var emit_msg: [*c]u8 = null;
+    defer if (emit_msg != null) llvm.LLVMDisposeMessage(emit_msg);
+    if (llvm.LLVMTargetMachineEmitToFile(tm, mod, path, llvm.LLVMObjectFile, &emit_msg) != 0) {
+        if (emit_msg != null) std.debug.print("AOT object: {s}\n", .{emit_msg});
+        return error.ObjectEmission;
+    }
+    phase("aot_emit_ns", now() - start);
+    std.debug.print("ZDAS_AOT_OBJECT|2\n", .{});
+}
+
 fn runZjit(state: *State, mode: []const u8) !void {
     const dumping = std.mem.startsWith(u8, mode, "dump-");
     const label = if (dumping) mode[5..] else mode;
@@ -179,7 +232,8 @@ fn runZjit(state: *State, mode: []const u8) !void {
 pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const args = try init.minimal.args.toSlice(allocator);
-    if (args.len != 3 and (options.use_llvm or args.len != 4)) return error.ExpectedRootScript;
+    const aot = options.use_llvm and args.len == 5 and std.mem.eql(u8, args[3], "--emit-object");
+    if (!aot and args.len != 3 and (options.use_llvm or args.len != 4)) return error.ExpectedRootScript;
     var state: State = .{ .allocator = allocator };
     defer state.deinit();
     var timing: c.zdas_loop_prepare_times_v3 = std.mem.zeroes(c.zdas_loop_prepare_times_v3);
@@ -197,5 +251,7 @@ pub fn main(init: std.process.Init) !void {
     phase("export_ns", timing.export_ns);
     phase("ingest_ns", timing.callback_ns);
     phase("frontend_shutdown_ns", timing.shutdown_ns);
-    if (options.use_llvm) try runLlvm(&state) else try runZjit(&state, if (args.len == 4) args[3] else "observation-only");
+    if (options.use_llvm) {
+        if (aot) try emitAot(&state, args[4].ptr) else try runLlvm(&state);
+    } else try runZjit(&state, if (args.len == 4) args[3] else "observation-only");
 }
