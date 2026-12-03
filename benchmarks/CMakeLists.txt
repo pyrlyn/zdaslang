@@ -31,6 +31,7 @@ set(DAS_TOOLS_DISABLED OFF CACHE BOOL "Enable stock CLI" FORCE)
 # Pinned utils CMake references tree_sitter_daslang even when tests are disabled.
 set(DAS_TREE_SITTER_DISABLED OFF CACHE BOOL "Required by upstream utils target graph" FORCE)
 set(DAS_MAX_HW_JOBS 2 CACHE STRING "Bound worker pool" FORCE)
+set(DAS_CPP_EXCEPTIONS OFF CACHE BOOL "Stock default no-RTTI runtime profile" FORCE)
 set(DAS_BUILD_DOCUMENTATION OFF CACHE BOOL "No docs" FORCE)
 add_subdirectory("${ZDAS_UPSTREAM_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/upstream" EXCLUDE_FROM_ALL)
 # Build stock CLI and runtime separately. AOT host becomes available after -ctx.
@@ -38,6 +39,13 @@ if(ZDAS_GENERATED)
     find_package(Threads REQUIRED)
     add_executable(zdas_benchmark_cpp_aot "${ZDAS_GENERATED}/cpp_aot_host.cpp" "${ZDAS_GENERATED}/scalar_branch.das.cpp")
     target_compile_features(zdas_benchmark_cpp_aot PRIVATE cxx_std_17)
+    # Match upstream Release's CMakeCommon.txt and the chosen default runtime
+    # (not RTTI-enabled/exception build); otherwise generated C++ refers to
+    # typeinfo intentionally absent from the stock runtime.
+    target_compile_definitions(zdas_benchmark_cpp_aot PRIVATE DAS_NO_ASSERTIONS DAS_MAX_HW_JOBS=2 DAS_FUSION=2)
+    if(NOT MSVC)
+        target_compile_options(zdas_benchmark_cpp_aot PRIVATE -fno-rtti -fwrapv -fomit-frame-pointer -fno-stack-protector)
+    endif()
     target_include_directories(zdas_benchmark_cpp_aot PRIVATE "${ZDAS_GENERATED}"
         "${ZDAS_UPSTREAM_DIR}/include" "${ZDAS_UPSTREAM_DIR}/3rdparty/fmt/include")
     target_link_libraries(zdas_benchmark_cpp_aot PRIVATE libDaScript_runtime Threads::Threads)

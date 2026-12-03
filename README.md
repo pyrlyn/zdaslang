@@ -32,4 +32,4 @@ Enable the pinned optional ZJIT comparator with `ZDAS_ZJIT_PROVIDER=true scripts
 
 ZDaslang is not affiliated with or endorsed by Gaijin Entertainment. Daslang is developed by Gaijin; its upstream code is BSD-3-Clause. Any later redistribution of upstream code must retain copyright, conditions and disclaimer; dependencies' own notices and licenses also apply. The licensing of new ZDaslang code remains an owner decision; this bootstrap does not relicense or vendor upstream code.
 
-Stock Release baseline plan and reproducible harness: [docs/STOCK_BENCHMARK.md](docs/STOCK_BENCHMARK.md). The scalar+branch workload passes real stock interpreter functional checks; performance and AOT comparison remain pending Release measurements.
+Stock Release baseline plan and reproducible harness: [docs/STOCK_BENCHMARK.md](docs/STOCK_BENCHMARK.md). Three real stock Release trials passed interpreter, uncached LLVM JIT, direct LLVM executable/library and C++ standalone AOT checksums. Stock JIT emitter bootstrap is the first measured latency target; our equivalent workload comparison and any AOT rewrite decision remain pending.

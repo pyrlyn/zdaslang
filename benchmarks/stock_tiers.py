@@ -120,10 +120,11 @@ def main():
     def save():
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
 
-    def run(label, command, expected_tier=None, check_output=False, timeout=300):
+    def run(label, command, expected_tier=None, check_output=False, timeout=300, extra_env=None):
         print(label, flush=True)
         start = time.perf_counter_ns()
-        process = subprocess.Popen([str(x) for x in command], env=env, cwd=out, stdout=subprocess.PIPE,
+        command_env = {**env, **(extra_env or {})}
+        process = subprocess.Popen([str(x) for x in command], env=command_env, cwd=out, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, start_new_session=True)
         timed_out = False
         try:
@@ -140,7 +141,7 @@ def main():
         elapsed = time.perf_counter_ns() - start
         (out / (label + ".log")).write_text(stdout)
         row = {"label": label, "command": [str(x) for x in command], "wall_ns": elapsed,
-               "exit": process.returncode, "timeout": timed_out}
+               "exit": process.returncode, "timeout": timed_out, "extra_env": extra_env or {}}
         report["runs"].append(row)
         save()
         if timed_out or process.returncode != 0:
@@ -173,8 +174,14 @@ def main():
     # Untimed attribution runs: logging changes timings. Raw upstream parse,
     # infer, optimize, simulate and LLVM JIT plan/emit logs are preserved.
     run("compile-attribution", compile_cmd + ["-compile-only", "-log-compile-time", source])
-    run("jit-attribution", compile_cmd + ["-jit", "-jit-no-cache", "-log-compile-time", source, "--", "--jit-opt-level=3"],
-        "ZDAS_TIER|true|true", True)
+    # The pinned direct-JIT emitter's inner phase logging requires the source
+    # option as well as CLI frontend logging; create a logging-only copy.
+    attributed_source = out / "scalar_branch_attribution.das"
+    attributed_source.write_text("options log_compile_time = true\n" + Path(source).read_text())
+    run("jit-attribution", compile_cmd + ["-jit", "-jit-no-cache", "-log-compile-time", attributed_source, "--", "--jit-opt-level=3"],
+        "ZDAS_TIER|true|true", True, extra_env={"DAS_LOG_LEVEL": "info"})
+    if "LLVM JIT time:" not in (out / "jit-attribution.log").read_text():
+        raise RuntimeError("upstream JIT phase attribution not available")
     for r in range(args.trials):
         trial = out / f"round-{r}"
         trial.mkdir()
@@ -183,12 +190,14 @@ def main():
         native = trial / "stock_native"
         row = run(f"{r}-native-exe-build", compile_cmd + ["-exe", "-output", str(native), source, "--", "--jit-opt-level=3", "--jit-static"])
         artifact(row, native)
+        if native.with_suffix(".o").is_file(): artifact(row, native.with_suffix(".o"))
         if not os.access(native, os.X_OK):
             raise RuntimeError("expected executable artifact")
         libbase = trial / "zdas_bench"
         row = run(f"{r}-native-lib-build", compile_cmd + ["-lib", "-lib-export-all", "-output", str(libbase), source, "--", "--jit-opt-level=3"])
         library = libbase.with_suffix(".dylib" if platform.system() == "Darwin" else ".so")
         artifact(row, library); artifact(row, libbase.with_suffix(".h"))
+        if libbase.with_suffix(".o").is_file(): artifact(row, libbase.with_suffix(".o"))
         lib_host = trial / "native_lib_host"
         row = run(f"{r}-native-lib-host-compile-link", ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-I", trial,
                            HERE / "native_lib_host.c", library, "-Wl,-rpath," + str(trial), "-o", lib_host])
