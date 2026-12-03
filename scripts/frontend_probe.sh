@@ -36,12 +36,14 @@ zig build -j1 -Dzjit-provider="${ZDAS_ZJIT_PROVIDER:-false}" -Dllvm-config="$llv
 if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then
     "$out/install/bin/zdaslang-zjit-probe"
 fi
-for mode in valid invalid unsupported memory-linear memory-persistent memory-refusal; do
+for mode in valid invalid unsupported memory-linear memory-persistent memory-refusal branch branch-v1-refusal nested-refusal effect-refusal; do
     case "$mode" in
         valid) fixture=pod_uint.das;;
         invalid) fixture=pod_uint_invalid.das;;
         unsupported) fixture=pod_uint_unsupported.das;;
         memory-*) fixture=memory_lifetime.das;;
+        branch|branch-v1-refusal) fixture=pod_branch.das;;
+        nested-refusal|effect-refusal) fixture=pod_branch_refused.das;;
     esac
     "$out/install/bin/zdaslang-frontend-probe" "$mode" "$upstream" "$root/fixtures/$fixture"
 done

@@ -3,6 +3,7 @@
 
 extern uint32_t zdas_add_u32(uint32_t, uint32_t);
 extern uint32_t zdas_affine_u32(uint32_t, uint32_t);
+extern uint32_t zdas_branch_u32(uint32_t, uint32_t);
 
 int main(void) {
     if (zdas_add_u32(40, 2) != 42 || zdas_add_u32(UINT32_MAX, 1) != 0 || zdas_add_u32(7, 13) != 20) {
@@ -16,8 +17,9 @@ int main(void) {
         for (unsigned j = 0; j < sizeof(edges) / sizeof(edges[0]); ++j) {
             const uint32_t a = edges[i], b = edges[j];
             if (zdas_add_u32(a, b) != a + b || zdas_affine_u32(a, b) != (a + b) * 3U - b) return 1;
+            if (zdas_branch_u32(a, b) != (a < b ? a + b : a - b)) return 1;
         }
     }
-    puts("AOT object: add 42, 0, 20; affine 124, 4294967295, 47; 49 boundary pairs each (PASS)");
+    puts("AOT object: add 42, 0, 20; affine 124, 4294967295, 47; 49 boundary pairs each (V1 add/affine, V2 conditional) (PASS)");
     return 0;
 }

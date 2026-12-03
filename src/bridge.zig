@@ -2,8 +2,27 @@
 const std = @import("std");
 const c = @import("bridge_c");
 
-pub const Type = enum { u32 };
-pub const Op = enum { param, constant, add_wrap, sub_wrap, mul_wrap };
+pub const Type = enum { u32, boolean };
+pub const Op = enum {
+    param,
+    constant,
+    add_wrap,
+    sub_wrap,
+    mul_wrap,
+    cmp_ult,
+    cmp_ule,
+    cmp_ugt,
+    cmp_uge,
+    cmp_eq,
+    cmp_ne,
+    if_u32,
+    pub fn isComparison(self: Op) bool {
+        return switch (self) {
+            .cmp_ult, .cmp_ule, .cmp_ugt, .cmp_uge, .cmp_eq, .cmp_ne => true,
+            else => false,
+        };
+    }
+};
 pub const Node = struct {
     op: Op,
     ty: Type,
@@ -15,6 +34,7 @@ pub const Node = struct {
 };
 pub const Function = struct {
     id: u64,
+    version: u32,
     result: Type,
     parameters: []const Type,
     nodes: []const Node,
@@ -27,37 +47,55 @@ pub const Function = struct {
     }
 };
 
-fn decodeType(tag: u32) !Type {
+fn decodeType(tag: u32, v2: bool) !Type {
     return switch (tag) {
         c.ZDAS_TYPE_U32 => .u32,
+        c.ZDAS_TYPE_BOOL => if (v2) .boolean else error.UnsupportedType,
         else => error.UnsupportedType,
     };
 }
 
-fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previous: []const Node) !Node {
-    const ty = try decodeType(raw.type_tag);
+fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previous: []const Node, v2: bool) !Node {
+    const ty = try decodeType(raw.type_tag, v2);
     const op: Op = switch (raw.op) {
         c.ZDAS_OP_PARAM => .param,
         c.ZDAS_OP_CONST_U32 => .constant,
         c.ZDAS_OP_ADD_WRAP => .add_wrap,
         c.ZDAS_OP_SUB_WRAP => .sub_wrap,
         c.ZDAS_OP_MUL_WRAP => .mul_wrap,
+        c.ZDAS_OP_CMP_ULT => if (v2) .cmp_ult else return error.UnsupportedOperation,
+        c.ZDAS_OP_CMP_ULE => if (v2) .cmp_ule else return error.UnsupportedOperation,
+        c.ZDAS_OP_CMP_UGT => if (v2) .cmp_ugt else return error.UnsupportedOperation,
+        c.ZDAS_OP_CMP_UGE => if (v2) .cmp_uge else return error.UnsupportedOperation,
+        c.ZDAS_OP_CMP_EQ => if (v2) .cmp_eq else return error.UnsupportedOperation,
+        c.ZDAS_OP_CMP_NE => if (v2) .cmp_ne else return error.UnsupportedOperation,
+        c.ZDAS_OP_IF_U32 => if (v2) .if_u32 else return error.UnsupportedOperation,
         else => return error.UnsupportedOperation,
     };
     switch (op) {
         .param => {
             if (raw.lhs >= parameters.len) return error.BadParameter;
             if (raw.rhs != 0 or raw.immediate != 0) return error.NonCanonicalNode;
-            if (parameters[raw.lhs] != ty) return error.TypeMismatch;
+            if (ty != .u32 or parameters[raw.lhs] != ty) return error.TypeMismatch;
         },
         .constant => {
             if (raw.lhs != 0 or raw.rhs != 0) return error.NonCanonicalNode;
+            if (ty != .u32) return error.TypeMismatch;
             if (raw.immediate > std.math.maxInt(u32)) return error.ConstantOutOfRange;
         },
         .add_wrap, .sub_wrap, .mul_wrap => {
             if (raw.lhs >= index or raw.rhs >= index) return error.BadOperand;
             if (raw.immediate != 0) return error.NonCanonicalNode;
-            if (previous[raw.lhs].ty != ty or previous[raw.rhs].ty != ty) return error.TypeMismatch;
+            if (ty != .u32 or previous[raw.lhs].ty != ty or previous[raw.rhs].ty != ty) return error.TypeMismatch;
+        },
+        .cmp_ult, .cmp_ule, .cmp_ugt, .cmp_uge, .cmp_eq, .cmp_ne => {
+            if (raw.lhs >= index or raw.rhs >= index) return error.BadOperand;
+            if (raw.immediate != 0) return error.NonCanonicalNode;
+            if (ty != .boolean or previous[raw.lhs].ty != .u32 or previous[raw.rhs].ty != .u32) return error.TypeMismatch;
+        },
+        .if_u32 => {
+            if (raw.lhs >= index or raw.rhs >= index or raw.immediate >= index) return error.BadOperand;
+            if (ty != .u32 or previous[raw.lhs].ty != .boolean or previous[raw.rhs].ty != .u32 or previous[@intCast(raw.immediate)].ty != .u32) return error.TypeMismatch;
         },
     }
     return .{
@@ -75,22 +113,55 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, parameters: []const Type, previ
 /// This checks decoded records, not pointer validity; the trusted producer must
 /// keep pointers aligned, readable and stable for their declared ranges.
 pub fn ingest(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
-    if (raw.abi_version != c.ZDAS_BRIDGE_V1) return error.UnsupportedVersion;
+    return ingestImpl(allocator, raw, false);
+}
+
+pub fn ingestVersioned(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
+    return ingestImpl(allocator, raw, true);
+}
+
+fn checkRegion(nodes: []const Node, start: u32, end: u32, comparison: bool) !void {
+    if (start > end) return error.InvalidRegion;
+    for (nodes[start .. end + 1], start..) |node, i| {
+        if (comparison and i == end) {
+            if (!node.op.isComparison()) return error.InvalidRegion;
+        } else if (node.ty != .u32 or node.op == .if_u32 or node.op.isComparison()) return error.InvalidRegion;
+        switch (node.op) {
+            .param, .constant => {},
+            .if_u32 => return error.InvalidRegion,
+            else => if (node.lhs < start or node.rhs < start) return error.CrossRegionOperand,
+        }
+    }
+}
+
+fn checkConditional(nodes: []const Node, root: u32) !void {
+    const branch = nodes[root];
+    if (root != nodes.len - 1 or branch.op != .if_u32 or branch.lhs >= branch.rhs or branch.rhs >= branch.immediate or branch.immediate + 1 != root) return error.InvalidRegion;
+    try checkRegion(nodes, 0, branch.lhs, true);
+    try checkRegion(nodes, branch.lhs + 1, branch.rhs, false);
+    try checkRegion(nodes, branch.rhs + 1, branch.immediate, false);
+}
+
+fn ingestImpl(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1, allow_v2: bool) !Function {
+    const v2 = allow_v2 and raw.abi_version == c.ZDAS_BRIDGE_V2;
+    if (raw.abi_version != c.ZDAS_BRIDGE_V1 and !v2) return error.UnsupportedVersion;
     if (raw.struct_size != @sizeOf(c.zdas_function_v1)) return error.InvalidHeaderSize;
     if (raw.flags != 0 or raw.reserved != 0) return error.UnsupportedFlags;
     if (raw.parameter_count > c.ZDAS_MAX_PARAMS_V1 or raw.node_count == 0 or raw.node_count > c.ZDAS_MAX_NODES_V1) return error.InvalidCount;
     if (raw.return_node >= raw.node_count) return error.BadReturn;
     if ((raw.parameter_count != 0 and raw.parameter_types == null) or raw.nodes == null) return error.NullArray;
-    const result = try decodeType(raw.result_type);
+    const result = try decodeType(raw.result_type, false);
     const parameters = try allocator.alloc(Type, raw.parameter_count);
     errdefer allocator.free(parameters);
-    for (parameters, 0..) |*parameter, i| parameter.* = try decodeType(raw.parameter_types[i]);
+    for (parameters, 0..) |*parameter, i| parameter.* = try decodeType(raw.parameter_types[i], false);
     const nodes = try allocator.alloc(Node, raw.node_count);
     errdefer allocator.free(nodes);
-    for (nodes, 0..) |*node, i| node.* = try decodeNode(raw.nodes[i], i, parameters, nodes[0..i]);
+    for (nodes, 0..) |*node, i| node.* = try decodeNode(raw.nodes[i], i, parameters, nodes[0..i], v2);
     if (nodes[raw.return_node].ty != result) return error.TypeMismatch;
+    if (v2) try checkConditional(nodes, raw.return_node);
     return .{
         .id = raw.function_id,
+        .version = raw.abi_version,
         .result = result,
         .parameters = parameters,
         .nodes = nodes,
@@ -246,4 +317,99 @@ test "zero parameter constant accepted without a parameter array" {
     defer fun.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 0), fun.parameters.len);
     try testing.expectEqual(@as(u32, 42), fun.nodes[0].immediate);
+}
+
+fn branchNode(op: u32, ty: u32, lhs: u32, rhs: u32, immediate: u64) c.zdas_expr_v1 {
+    return .{ .op = op, .type_tag = ty, .lhs = lhs, .rhs = rhs, .immediate = immediate, .line = 0, .column = 0 };
+}
+const branch_nodes = [_]c.zdas_expr_v1{
+    branchNode(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_U32, 0, 0, 0),
+    branchNode(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_U32, 1, 0, 0),
+    branchNode(c.ZDAS_OP_CMP_ULT, c.ZDAS_TYPE_BOOL, 0, 1, 0),
+    branchNode(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_U32, 0, 0, 0),
+    branchNode(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_U32, 1, 0, 0),
+    branchNode(c.ZDAS_OP_ADD_WRAP, c.ZDAS_TYPE_U32, 3, 4, 0),
+    branchNode(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_U32, 0, 0, 0),
+    branchNode(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_U32, 1, 0, 0),
+    branchNode(c.ZDAS_OP_SUB_WRAP, c.ZDAS_TYPE_U32, 6, 7, 0),
+    branchNode(c.ZDAS_OP_IF_U32, c.ZDAS_TYPE_U32, 2, 5, 8),
+};
+fn rawBranch(nodes: *const [branch_nodes.len]c.zdas_expr_v1) c.zdas_function_v1 {
+    var raw = rawFixture();
+    raw.abi_version = c.ZDAS_BRIDGE_V2;
+    raw.node_count = nodes.len;
+    raw.nodes = nodes;
+    raw.return_node = nodes.len - 1;
+    return raw;
+}
+
+/// Synthetic test fixture only, independent of the real analyzed producer.
+pub fn conditionalFixture(allocator: std.mem.Allocator) !Function {
+    const raw = rawBranch(&branch_nodes);
+    return ingestVersioned(allocator, &raw);
+}
+
+test "V2 canonical conditional decoded only by version-aware entry" {
+    const raw = rawBranch(&branch_nodes);
+    try testing.expectError(error.UnsupportedVersion, ingest(testing.allocator, &raw));
+    var fun = try ingestVersioned(testing.allocator, &raw);
+    defer fun.deinit(testing.allocator);
+    try testing.expectEqual(@as(u32, c.ZDAS_BRIDGE_V2), fun.version);
+    try testing.expectEqual(Type.boolean, fun.nodes[2].ty);
+    try testing.expectEqual(Op.cmp_ult, fun.nodes[2].op);
+    try testing.expectEqual(Op.if_u32, fun.nodes[9].op);
+    try testing.expectEqual(@as(u32, 8), fun.nodes[9].immediate);
+}
+
+test "V1 cannot reinterpret V2 nodes or BOOL ABI" {
+    var raw = rawBranch(&branch_nodes);
+    raw.abi_version = c.ZDAS_BRIDGE_V1;
+    try testing.expectError(error.UnsupportedType, ingestVersioned(testing.allocator, &raw));
+    raw = rawBranch(&branch_nodes);
+    raw.result_type = c.ZDAS_TYPE_BOOL;
+    try testing.expectError(error.UnsupportedType, ingestVersioned(testing.allocator, &raw));
+    raw = rawBranch(&branch_nodes);
+    const args = [_]u32{ c.ZDAS_TYPE_U32, c.ZDAS_TYPE_BOOL };
+    raw.parameter_types = &args;
+    try testing.expectError(error.UnsupportedType, ingestVersioned(testing.allocator, &raw));
+}
+
+test "V2 rejects cross-region references including condition values" {
+    var nodes = branch_nodes;
+    const raw = rawBranch(&nodes);
+    nodes[5].lhs = 0; // condition value reused by true branch
+    try testing.expectError(error.CrossRegionOperand, ingestVersioned(testing.allocator, &raw));
+    nodes = branch_nodes;
+    nodes[8].rhs = 5; // true branch value reused by false branch
+    try testing.expectError(error.CrossRegionOperand, ingestVersioned(testing.allocator, &raw));
+}
+
+test "V2 rejects misplaced conditional root and malformed regions" {
+    var nodes = branch_nodes;
+    var raw = rawBranch(&nodes);
+    raw.return_node = 5;
+    try testing.expectError(error.InvalidRegion, ingestVersioned(testing.allocator, &raw));
+    raw = rawBranch(&nodes);
+    nodes[9].rhs = 8; // overlapping true/false regions
+    try testing.expectError(error.InvalidRegion, ingestVersioned(testing.allocator, &raw));
+    nodes = branch_nodes;
+    nodes[9].immediate = 7; // orphan node outside false region
+    try testing.expectError(error.InvalidRegion, ingestVersioned(testing.allocator, &raw));
+    nodes = branch_nodes;
+    nodes[9].immediate = 10;
+    try testing.expectError(error.BadOperand, ingestVersioned(testing.allocator, &raw));
+}
+
+test "V2 comparison and branch type checks fail closed" {
+    var nodes = branch_nodes;
+    const raw = rawBranch(&nodes);
+    nodes[2].type_tag = c.ZDAS_TYPE_U32;
+    try testing.expectError(error.TypeMismatch, ingestVersioned(testing.allocator, &raw));
+    nodes = branch_nodes;
+    nodes[9].lhs = 1; // non-boolean condition
+    try testing.expectError(error.TypeMismatch, ingestVersioned(testing.allocator, &raw));
+    nodes = branch_nodes;
+    nodes[5].op = c.ZDAS_OP_CMP_EQ;
+    nodes[5].type_tag = c.ZDAS_TYPE_BOOL;
+    try testing.expectError(error.TypeMismatch, ingestVersioned(testing.allocator, &raw));
 }

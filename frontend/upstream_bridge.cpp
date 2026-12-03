@@ -31,6 +31,11 @@ bool uint_type(const TypeDecl *type, bool allow_lvalue = false) {
         type->getSizeOf64() == sizeof(uint32_t) && type->getAlignOf() == alignof(uint32_t);
 }
 
+bool bool_type(const TypeDecl *type) {
+    return type && type->isSimpleType(Type::tBool) && !type->isRefType() &&
+        !type->ref && !type->temporary && type->getSizeOf64() == sizeof(bool) && type->getAlignOf() == alignof(bool);
+}
+
 struct Exported {
     std::array<uint32_t, 2> parameter_types{ZDAS_TYPE_U32, ZDAS_TYPE_U32};
     std::array<zdas_expr_v1, ZDAS_MAX_NODES_V1> nodes{};
@@ -42,10 +47,10 @@ struct Exported {
     bool reject(const char *why) { reason = why; return false; }
 
     bool append(const Expression *source, uint32_t op, uint32_t lhs, uint32_t rhs,
-            uint64_t immediate, uint32_t &id) {
+            uint64_t immediate, uint32_t &id, uint32_t type = ZDAS_TYPE_U32) {
         if (node_count >= nodes.size()) return reject("node limit");
         id = node_count++;
-        nodes[id] = {op, ZDAS_TYPE_U32, lhs, rhs, source->at.line, source->at.column, immediate};
+        nodes[id] = {op, type, lhs, rhs, source->at.line, source->at.column, immediate};
         return true;
     }
 
@@ -106,7 +111,51 @@ struct Exported {
         return reject(expr->__rtti ? expr->__rtti : "unknown expression kind");
     }
 
-    bool build(const Function *fun) {
+    static uint32_t resolvedComparison(const ExprOp2 *expr) {
+        const auto fun = expr->func;
+        if (!fun || fun->module != Module::require("$") || !fun->builtIn || !fun->policyBased ||
+                fun->callBased || fun->interopFn || fun->hasObservableEffects() || fun->mayRaise() ||
+                fun->arguments.size() != 2 || !bool_type(fun->result) ||
+                !uint_type(fun->arguments[0]->type) || !uint_type(fun->arguments[1]->type)) return 0;
+        const auto name = fun->getAotBasicName();
+        if (expr->op != fun->name) return 0;
+        if (expr->op == "<" && name == "Less") return ZDAS_OP_CMP_ULT;
+        if (expr->op == "<=" && name == "LessEqu") return ZDAS_OP_CMP_ULE;
+        if (expr->op == ">" && name == "Gt") return ZDAS_OP_CMP_UGT;
+        if (expr->op == ">=" && name == "GtEqu") return ZDAS_OP_CMP_UGE;
+        if (expr->op == "==" && name == "Equ") return ZDAS_OP_CMP_EQ;
+        if (expr->op == "!=" && name == "NotEqu") return ZDAS_OP_CMP_NE;
+        return 0;
+    }
+
+    bool conditional(const Function *fun, const Expression *source, const Expression *condition,
+            const Expression *yes, const Expression *no, uint32_t &id) {
+        if (!exact(condition, "ExprOp2") || !bool_type(condition->type)) return reject("unsupported conditional predicate");
+        const auto cmp = static_cast<const ExprOp2 *>(condition);
+        const auto op = resolvedComparison(cmp);
+        if (!op) return reject("unrecognized resolved unsigned comparison");
+        uint32_t lhs, rhs, cond, yes_id, no_id;
+        // Each region starts fresh. Only by-value arguments/constants and
+        // wrapping arithmetic are admitted; no nested conditional or effects.
+        if (!expression(fun, cmp->left, lhs) || !expression(fun, cmp->right, rhs) ||
+                !append(condition, op, lhs, rhs, 0, cond, ZDAS_TYPE_BOOL) ||
+                !expression(fun, yes, yes_id) || !expression(fun, no, no_id)) return false;
+        return append(source, ZDAS_OP_IF_U32, cond, yes_id, no_id, id);
+    }
+
+    const ExprReturn *singleReturn(const Expression *expr) const {
+        if (exact(expr, "ExprBlock")) {
+            const auto block = static_cast<const ExprBlock *>(expr);
+            if (block->list.size() != 1 || !block->finalList.empty() || !block->arguments.empty() ||
+                    block->isClosure || block->copyOnReturn || block->moveOnReturn) return nullptr;
+            expr = block->list[0];
+        }
+        if (!exact(expr, "ExprReturn")) return nullptr;
+        const auto ret = static_cast<const ExprReturn *>(expr);
+        return ret->returnFlags == 0 ? ret : nullptr;
+    }
+
+    bool build(const Function *fun, bool allow_v2) {
         if (!fun || !fun->exports || fun->builtIn || fun->generator || fun->lambda ||
                 fun->isClassMethod || fun->copyOnReturn || fun->moveOnReturn ||
                 fun->hasObservableEffects() || fun->mayRaise() || fun->arguments.size() != 2 ||
@@ -116,12 +165,24 @@ struct Exported {
         const auto block = static_cast<const ExprBlock *>(fun->body);
         if (block->list.size() != 1 || !block->finalList.empty() || !block->arguments.empty() ||
                 block->isClosure || block->copyOnReturn || block->moveOnReturn) return reject("unsupported block");
-        if (!exact(block->list[0], "ExprReturn")) return reject("body is not exactly one return");
-        const auto ret = static_cast<const ExprReturn *>(block->list[0]);
-        if (ret->returnFlags != 0) return reject("unsupported return convention");
-        uint32_t return_node;
-        if (!expression(fun, ret->subexpr, return_node)) return false;
-        snapshot = {ZDAS_BRIDGE_V1, uint32_t(sizeof(zdas_function_v1)), ZDAS_TYPE_U32, 2,
+        uint32_t return_node, version = ZDAS_BRIDGE_V1;
+        const auto first = block->list[0];
+        const auto ret = singleReturn(first);
+        if (ret) {
+            if (allow_v2 && exact(ret->subexpr, "ExprOp3")) {
+                const auto ternary = static_cast<const ExprOp3 *>(ret->subexpr);
+                if (ternary->op != "?" || ternary->func || !uint_type(ternary->type)) return reject("unsupported conditional expression");
+                if (!conditional(fun, ternary, ternary->subexpr, ternary->left, ternary->right, return_node)) return false;
+                version = ZDAS_BRIDGE_V2;
+            } else if (!expression(fun, ret->subexpr, return_node)) return false;
+        } else if (allow_v2 && exact(first, "ExprIfThenElse")) {
+            const auto branch = static_cast<const ExprIfThenElse *>(first);
+            const auto yes = singleReturn(branch->if_true), no = singleReturn(branch->if_false);
+            if (branch->isStatic || !yes || !no) return reject("conditional must have exactly two plain returns");
+            if (!conditional(fun, branch, branch->cond, yes->subexpr, no->subexpr, return_node)) return false;
+            version = ZDAS_BRIDGE_V2;
+        } else return reject("body is not exactly one return or a supported conditional");
+        snapshot = {version, uint32_t(sizeof(zdas_function_v1)), ZDAS_TYPE_U32, 2,
             node_count, return_node, 0, 0, fun->getMangledNameHash(), parameter_types.data(), nodes.data()};
         return true;
     }
@@ -147,7 +208,7 @@ struct Exported {
 };
 
 int compile_and_probe(const char *script, const char *const *names, uint32_t count,
-        zdas_frontend_consumer_v1 consume, void *user, char *diag, size_t cap) {
+        zdas_frontend_consumer_v1 consume, void *user, char *diag, size_t cap, bool allow_v2) {
     TextWriter logs;
     ModuleGroup modules;
     auto access = make_smart<FsFileAccess>();
@@ -162,7 +223,7 @@ int compile_and_probe(const char *script, const char *const *names, uint32_t cou
     std::array<Exported, ZDAS_MAX_PARAMS_V1> exported;
     for (uint32_t i = 0; i < count; ++i) {
         auto fun = program->getThisModule()->findUniqueFunction(names[i]);
-        if (!fun || fun->module != program->getThisModule() || fun->name != names[i] || !exported[i].build(fun)) {
+        if (!fun || fun->module != program->getThisModule() || fun->name != names[i] || !exported[i].build(fun, allow_v2)) {
             diagnostic(diag, cap, exported[i].reason ? exported[i].reason : "function missing/ambiguous");
             return ZDAS_FRONTEND_EXPORT_REFUSED;
         }
@@ -255,9 +316,9 @@ struct Shutdown {
 #else
 #define ZDAS_EXPORT __attribute__((visibility("default")))
 #endif
-extern "C" ZDAS_EXPORT int zdas_frontend_probe_v1(const char *root, const char *script,
+static int frontend_probe(const char *root, const char *script,
         const char *const *names, uint32_t count, zdas_frontend_consumer_v1 consume,
-        void *user, char *diag, size_t cap) {
+        void *user, char *diag, size_t cap, bool allow_v2) {
     if (!root || !*root || !script || !*script || !names || count == 0 ||
             count > ZDAS_MAX_PARAMS_V1 || !consume) {
         diagnostic(diag, cap, "invalid probe arguments");
@@ -276,7 +337,7 @@ extern "C" ZDAS_EXPORT int zdas_frontend_probe_v1(const char *root, const char *
         register_builtin_modules();
         Module::Initialize();
         Shutdown cleanup;
-        return compile_and_probe(script, names, count, consume, user, diag, cap);
+        return compile_and_probe(script, names, count, consume, user, diag, cap, allow_v2);
     } catch (const std::exception &error) {
         diagnostic(diag, cap, error.what());
         return ZDAS_FRONTEND_HOST_ERROR;
@@ -284,6 +345,18 @@ extern "C" ZDAS_EXPORT int zdas_frontend_probe_v1(const char *root, const char *
         diagnostic(diag, cap, "unexpected C++ host error");
         return ZDAS_FRONTEND_HOST_ERROR;
     }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_probe_v1(const char *root, const char *script,
+        const char *const *names, uint32_t count, zdas_frontend_consumer_v1 consume,
+        void *user, char *diag, size_t cap) {
+    return frontend_probe(root, script, names, count, consume, user, diag, cap, false);
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_probe_v2(const char *root, const char *script,
+        const char *const *names, uint32_t count, zdas_frontend_consumer_v1 consume,
+        void *user, char *diag, size_t cap) {
+    return frontend_probe(root, script, names, count, consume, user, diag, cap, true);
 }
 
 extern "C" ZDAS_EXPORT int zdas_frontend_memory_probe_v1(const char *root, const char *script,

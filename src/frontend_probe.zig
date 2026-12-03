@@ -13,6 +13,8 @@ const State = struct {
     consumed: usize = 0,
     checks: usize = 0,
     zjit_checks: usize = 0,
+    branch_mode: bool = false,
+    comparators: u8 = 0,
 };
 
 fn checkOrc(err: llvm.LLVMErrorRef) !void {
@@ -29,6 +31,21 @@ fn buildModule(state: *State, jit: llvm.LLVMOrcLLJITRef, ctx: llvm.LLVMContextRe
     llvm.LLVMSetTarget(mod, llvm.LLVMOrcLLJITGetTripleString(jit));
     llvm.LLVMSetDataLayout(mod, llvm.LLVMOrcLLJITGetDataLayoutStr(jit));
     try lowering.addFunction(state.allocator, ctx, mod, "zdas_frontend_scalar_v1", snapshot);
+    if (snapshot.version == c.ZDAS_BRIDGE_V2) {
+        // Check emitted pre-optimization CFG shape, not just output parity:
+        // three blocks, a real conditional branch and two separate returns.
+        const fun = llvm.LLVMGetNamedFunction(mod, "zdas_frontend_scalar_v1");
+        if (llvm.LLVMCountBasicBlocks(fun) != 3) return error.InvalidConditionalCfg;
+        const entry = llvm.LLVMGetFirstBasicBlock(fun);
+        const terminator = llvm.LLVMGetBasicBlockTerminator(entry);
+        if (terminator == null or llvm.LLVMGetInstructionOpcode(terminator) != llvm.LLVMBr or llvm.LLVMGetNumSuccessors(terminator) != 2) return error.InvalidConditionalCfg;
+        const yes = llvm.LLVMGetSuccessor(terminator, 0);
+        const no = llvm.LLVMGetSuccessor(terminator, 1);
+        if (yes == null or no == null or yes == no or yes == entry or no == entry) return error.InvalidConditionalCfg;
+        const yes_term = llvm.LLVMGetBasicBlockTerminator(yes);
+        const no_term = llvm.LLVMGetBasicBlockTerminator(no);
+        if (yes_term == null or no_term == null or llvm.LLVMGetInstructionOpcode(yes_term) != llvm.LLVMRet or llvm.LLVMGetInstructionOpcode(no_term) != llvm.LLVMRet) return error.InvalidConditionalCfg;
+    }
     var message: [*c]u8 = null;
     defer if (message != null) llvm.LLVMDisposeMessage(message);
     if (llvm.LLVMVerifyModule(mod, llvm.LLVMReturnStatusAction, &message) != 0) {
@@ -38,12 +55,32 @@ fn buildModule(state: *State, jit: llvm.LLVMOrcLLJITRef, ctx: llvm.LLVMContextRe
     return mod;
 }
 
+fn expectedResult(name: []const u8, a: u32, b: u32) !u32 {
+    if (std.mem.eql(u8, name, "zdas_add_u32")) return a +% b;
+    if (std.mem.eql(u8, name, "zdas_affine_u32")) return ((a +% b) *% 3) -% b;
+    const condition = if (std.mem.eql(u8, name, "zdas_ult_u32")) a < b else if (std.mem.eql(u8, name, "zdas_ule_u32")) a <= b else if (std.mem.eql(u8, name, "zdas_ugt_u32")) (a +% 1) > b else if (std.mem.eql(u8, name, "zdas_uge_u32")) a >= b else if (std.mem.eql(u8, name, "zdas_eq_u32")) a == b else if (std.mem.eql(u8, name, "zdas_ne_u32")) a != b else return error.UnknownFixture;
+    return if (condition) a +% (b *% 3) else (a -% b) *% 5;
+}
+
 fn compare(state: *State, name: []const u8, raw: *const c.zdas_function_v1, cases: []const c.zdas_eval_pair_v1) !void {
-    var snapshot = try bridge.ingest(state.allocator, raw);
+    var snapshot = try bridge.ingestVersioned(state.allocator, raw);
     defer snapshot.deinit(state.allocator);
     if (snapshot.parameters.len != 2 or cases.len != c.ZDAS_FRONTEND_CASES_V1) return error.InvalidFrontendFixture;
-    const is_add = std.mem.eql(u8, name, "zdas_add_u32");
-    if (!is_add and !std.mem.eql(u8, name, "zdas_affine_u32")) return error.UnknownFixture;
+    if (state.branch_mode) {
+        if (snapshot.version != c.ZDAS_BRIDGE_V2) return error.ExpectedConditionalV2;
+        const root = snapshot.nodes[snapshot.return_node];
+        const op = snapshot.nodes[root.lhs].op;
+        const bit: u3 = switch (op) {
+            .cmp_ult => 0,
+            .cmp_ule => 1,
+            .cmp_ugt => 2,
+            .cmp_uge => 3,
+            .cmp_eq => 4,
+            .cmp_ne => 5,
+            else => return error.ExpectedComparison,
+        };
+        state.comparators |= @as(u8, 1) << bit;
+    } else if (snapshot.version != c.ZDAS_BRIDGE_V1) return error.ExpectedV1;
     var jit: llvm.LLVMOrcLLJITRef = null;
     try checkOrc(llvm.LLVMOrcCreateLLJIT(&jit, null));
     var dispose_needed = true;
@@ -66,7 +103,7 @@ fn compare(state: *State, name: []const u8, raw: *const c.zdas_function_v1, case
     for (cases) |sample| {
         // Also check this particular fixture's arithmetic; a mutually wrong
         // interpretation in both paths must not silently pass the fixture.
-        const expected = if (is_add) sample.a +% sample.b else ((sample.a +% sample.b) *% 3) -% sample.b;
+        const expected = try expectedResult(name, sample.a, sample.b);
         const native = call(sample.a, sample.b);
         if (sample.result != expected or native != sample.result) {
             std.debug.print("{s}({d},{d}): interpreter={d} native={d} expected={d}\n", .{ name, sample.a, sample.b, sample.result, native, expected });
@@ -119,19 +156,34 @@ pub fn main(init: std.process.Init) !void {
     const invalid = std.mem.eql(u8, args[1], "invalid");
     const unsupported = std.mem.eql(u8, args[1], "unsupported");
     const memory_refusal = std.mem.eql(u8, args[1], "memory-refusal");
-    if (!valid and !invalid and !unsupported and !memory_refusal) return error.UnknownMode;
+    const branch = std.mem.eql(u8, args[1], "branch");
+    const branch_v1_refusal = std.mem.eql(u8, args[1], "branch-v1-refusal");
+    const nested_refusal = std.mem.eql(u8, args[1], "nested-refusal");
+    const effect_refusal = std.mem.eql(u8, args[1], "effect-refusal");
+    if (!valid and !invalid and !unsupported and !memory_refusal and !branch and !branch_v1_refusal and !nested_refusal and !effect_refusal) return error.UnknownMode;
     const valid_names = [_][*c]const u8{ "zdas_add_u32", "zdas_affine_u32" };
     const invalid_names = [_][*c]const u8{"zdas_invalid_u32"};
     const unsupported_names = [_][*c]const u8{"zdas_unsupported_u32"};
     const memory_names = [_][*c]const u8{"zdas_memory_checksum"};
-    const names: []const [*c]const u8 = if (valid) &valid_names else if (invalid) &invalid_names else if (memory_refusal) &memory_names else &unsupported_names;
-    var state: State = .{ .allocator = allocator };
+    const branch_names = [_][*c]const u8{ "zdas_ult_u32", "zdas_ule_u32", "zdas_ugt_u32", "zdas_uge_u32", "zdas_eq_u32", "zdas_ne_u32" };
+    const v1_refusal_names = [_][*c]const u8{"zdas_ult_u32"};
+    const nested_names = [_][*c]const u8{ "zdas_supported_before_refusal", "zdas_nested_refusal" };
+    const effect_names = [_][*c]const u8{ "zdas_supported_before_refusal", "zdas_effect_refusal" };
+    const names: []const [*c]const u8 = if (valid) &valid_names else if (invalid) &invalid_names else if (memory_refusal) &memory_names else if (branch) &branch_names else if (branch_v1_refusal) &v1_refusal_names else if (nested_refusal) &nested_names else if (effect_refusal) &effect_names else &unsupported_names;
+    var state: State = .{ .allocator = allocator, .branch_mode = branch };
     var diagnostic: [1024]u8 = @splat(0);
-    const status = c.zdas_frontend_probe_v1(args[2].ptr, args[3].ptr, names.ptr, @intCast(names.len), consume, &state, &diagnostic, diagnostic.len);
+    const status = if (branch or nested_refusal or effect_refusal)
+        c.zdas_frontend_probe_v2(args[2].ptr, args[3].ptr, names.ptr, @intCast(names.len), consume, &state, &diagnostic, diagnostic.len)
+    else
+        c.zdas_frontend_probe_v1(args[2].ptr, args[3].ptr, names.ptr, @intCast(names.len), consume, &state, &diagnostic, diagnostic.len);
     std.debug.print("frontend status {d}: {s}\n", .{ status, std.mem.sliceTo(&diagnostic, 0) });
-    if (valid) {
-        if (status != c.ZDAS_FRONTEND_OK or state.consumed != 2 or state.checks != 2 * c.ZDAS_FRONTEND_CASES_V1) return error.FrontendParityFailed;
-        if (options.zjit_enabled and state.zjit_checks != 2 * c.ZDAS_FRONTEND_CASES_V1) return error.ZjitParityFailed;
+    if (valid or branch) {
+        if (status != c.ZDAS_FRONTEND_OK or state.consumed != names.len or state.checks != names.len * c.ZDAS_FRONTEND_CASES_V1) return error.FrontendParityFailed;
+        if (options.zjit_enabled and state.zjit_checks != names.len * c.ZDAS_FRONTEND_CASES_V1) return error.ZjitParityFailed;
+        if (branch) {
+            if (state.comparators != 0x3f) return error.MissingComparisonCoverage;
+            std.debug.print("V2: all six typed unsigned/equality predicates; conditional CFG gates and parity passed\n", .{});
+        }
     } else {
         const expected = if (invalid) c.ZDAS_FRONTEND_COMPILE_FAILED else c.ZDAS_FRONTEND_EXPORT_REFUSED;
         if (status != expected or state.consumed != 0) return error.FrontendRefusalFailed;

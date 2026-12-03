@@ -25,6 +25,9 @@ fn newModule(allocator: std.mem.Allocator, ctx: llvm.LLVMContextRef, triple: [*c
     var affine = try bridge.fixture(allocator, bridge_c.ZDAS_FIXTURE_AFFINE);
     defer affine.deinit(allocator);
     try lowering.addFunction(allocator, ctx, mod, "zdas_affine_u32", &affine);
+    var conditional = try bridge.conditionalFixture(allocator);
+    defer conditional.deinit(allocator);
+    try lowering.addFunction(allocator, ctx, mod, "zdas_branch_u32", &conditional);
     var message: [*c]u8 = null;
     defer if (message != null) llvm.LLVMDisposeMessage(message);
     if (llvm.LLVMVerifyModule(mod, llvm.LLVMReturnStatusAction, &message) != 0) {
@@ -70,16 +73,21 @@ fn runJit(allocator: std.mem.Allocator) !void {
     if (affine_addr == 0) return error.JitLookup;
     const affine: *const fn (u32, u32) callconv(.c) u32 = @ptrFromInt(@as(usize, @intCast(affine_addr)));
     if (affine(40, 2) != 124 or affine(0xffffffff, 1) != 0xffffffff or affine(7, 13) != 47) return error.JitResultMismatch;
+    var branch_addr: llvm.LLVMOrcExecutorAddress = 0;
+    if (!reportOrc(llvm.LLVMOrcLLJITLookup(jit, &branch_addr, "zdas_branch_u32"))) return error.JitLookup;
+    if (branch_addr == 0) return error.JitLookup;
+    const conditional: *const fn (u32, u32) callconv(.c) u32 = @ptrFromInt(@as(usize, @intCast(branch_addr)));
     const edges = [_]u32{ 0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff };
     for (edges) |a| {
         for (edges) |b| {
             if (add(a, b) != (a +% b)) return error.JitResultMismatch;
             if (affine(a, b) != (((a +% b) *% 3) -% b)) return error.JitResultMismatch;
+            if (conditional(a, b) != (if (a < b) a +% b else a -% b)) return error.JitResultMismatch;
         }
     }
     dispose_needed = false;
     if (!reportOrc(llvm.LLVMOrcDisposeLLJIT(jit))) return error.JitDispose;
-    std.debug.print("ORC JIT: add 42, 0, 20; affine 124, 4294967295, 47; 49 boundary pairs each (PASS)\n", .{});
+    std.debug.print("ORC JIT: add 42, 0, 20; affine 124, 4294967295, 47; 49 boundary pairs each (V1 add/affine, V2 conditional) (PASS)\n", .{});
 }
 
 fn emitObject(allocator: std.mem.Allocator, path: [:0]u8) !void {

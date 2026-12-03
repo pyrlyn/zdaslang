@@ -22,12 +22,17 @@ pub fn main(init: std.process.Init) !void {
     defer add_code.deinit();
     const affine_code = try provider.compilePair(allocator, &affine);
     defer affine_code.deinit();
+    var conditional = try bridge.conditionalFixture(allocator);
+    defer conditional.deinit(allocator);
+    const branch_code = try provider.compilePair(allocator, &conditional);
+    defer branch_code.deinit();
     const edges = [_]u32{ 0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff };
     for (edges) |a| {
         for (edges) |b| {
             if (try add_code.eval(a, b) != (a +% b)) return error.NativeResultMismatch;
             if (try affine_code.eval(a, b) != (((a +% b) *% 3) -% b)) return error.NativeResultMismatch;
+            if (try branch_code.eval(a, b) != (if (a < b) a +% b else a -% b)) return error.NativeResultMismatch;
         }
     }
-    std.debug.print("ZJIT native-only: 98 boundary comparisons, unsupported signature refused; code {d}/{d} bytes (PASS)\n", .{ add_code.code_bytes, affine_code.code_bytes });
+    std.debug.print("ZJIT native-only: 147 boundary comparisons (V1+V2), unsupported signature refused; code {d}/{d}/{d} bytes (PASS)\n", .{ add_code.code_bytes, affine_code.code_bytes, branch_code.code_bytes });
 }

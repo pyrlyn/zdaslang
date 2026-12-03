@@ -33,3 +33,5 @@ AOT object: add 42, 0, 20; affine 124, 4294967295, 47; 49 boundary pairs each (P
 ```
 
 `zig build test` passed 7/7 focused tests: compiled C producer layout and values, independent ownership after producer mutation, version/size/reserved rejection, bounds and null arrays, unsupported types/ops, malformed graph/constant and a zero-argument constant snapshot. Zig formatting, shell syntax and diff checks passed. Test execution used the existing isolated scratch cache and a single job. No upstream checkout/build/adapter or Daslang parser/interpreter tests were run. This is a consumer/ABI proof, not source-language support, runtime integration, or an AOT performance claim.
+
+The separately versioned [V2 conditional](BRIDGE_V2.md) extends the experimental decoder/provider only at a version-aware entry. V1 contract stays unchanged.
