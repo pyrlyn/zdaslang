@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <chrono>
 
 namespace {
 
@@ -356,6 +357,40 @@ struct LoopExported : Exported {
     }
 };
 
+uint64_t monotonic_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+int compile_loop_prepare(const char *script, const char *const *names, uint32_t count,
+        zdas_loop_prepare_consumer_v3 consume, void *user, zdas_loop_prepare_times_v3 &timing, char *diag, size_t cap) {
+    auto start = monotonic_ns();
+    TextWriter logs; ModuleGroup modules; auto access = make_smart<FsFileAccess>();
+    const auto program = compileDaScript(script, access, logs, modules);
+    timing.frontend_ns = monotonic_ns() - start;
+    if (!program || program->failed()) {
+        diagnostic(diag, cap, program && !program->errors.empty() ? program->errors[0].what.c_str() : "upstream loop compilation failed");
+        return ZDAS_FRONTEND_COMPILE_FAILED;
+    }
+    start = monotonic_ns();
+    std::array<LoopExported, ZDAS_MAX_PARAMS_V1> exported;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto fun = program->getThisModule()->findUniqueFunction(names[i]);
+        if (!fun || fun->module != program->getThisModule() || fun->name != names[i] || !exported[i].buildLoop(fun)) {
+            diagnostic(diag, cap, exported[i].reason ? exported[i].reason : "V3 function missing/ambiguous");
+            return ZDAS_FRONTEND_EXPORT_REFUSED;
+        }
+    }
+    timing.export_ns = monotonic_ns() - start;
+    start = monotonic_ns();
+    for (uint32_t i = 0; i < count; ++i) {
+        if (consume(user, names[i], &exported[i].loop_snapshot) != 0) {
+            diagnostic(diag, cap, "V3 prepare consumer failed"); return ZDAS_FRONTEND_CONSUMER_FAILED;
+        }
+    }
+    timing.callback_ns = monotonic_ns() - start;
+    diagnostic(diag, cap, "OK"); return ZDAS_FRONTEND_OK;
+}
+
 int compile_loop_and_probe(const char *script, const char *const *names, uint32_t count,
         zdas_loop_consumer_v3 consume, void *user, char *diag, size_t cap) {
     TextWriter logs;
@@ -557,6 +592,34 @@ extern "C" ZDAS_EXPORT int zdas_frontend_loop_probe_v3(const char *root, const c
         return compile_loop_and_probe(script, names, count, consume, user, diag, cap);
     } catch (const std::exception &error) { diagnostic(diag, cap, error.what()); return ZDAS_FRONTEND_HOST_ERROR; }
     catch (...) { diagnostic(diag, cap, "unexpected V3 host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+}
+
+extern "C" ZDAS_EXPORT uint64_t zdas_loop_now_ns_v3() { return monotonic_ns(); }
+
+extern "C" ZDAS_EXPORT int zdas_frontend_loop_prepare_v3(const char *root, const char *script,
+        const char *const *names, uint32_t count, zdas_loop_prepare_consumer_v3 consume,
+        void *user, zdas_loop_prepare_times_v3 *times, char *diag, size_t cap) {
+    if (!root || !*root || !script || !*script || !names || count == 0 || count > ZDAS_MAX_PARAMS_V1 || !consume || !times) {
+        diagnostic(diag, cap, "invalid V3 prepare arguments"); return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    for (uint32_t i = 0; i < count; ++i) if (!names[i] || !*names[i]) { diagnostic(diag, cap, "missing V3 function name"); return ZDAS_FRONTEND_BAD_ARGUMENT; }
+    if (invoked.exchange(true)) { diagnostic(diag, cap, "probe accepts one invocation per process"); return ZDAS_FRONTEND_BAD_ARGUMENT; }
+    *times = {};
+    try {
+        const auto start = monotonic_ns();
+        setDasRoot(root); register_builtin_modules(); Module::Initialize();
+        times->initialize_ns = monotonic_ns() - start;
+        int status;
+        uint64_t shutdown_start;
+        {
+            Shutdown cleanup;
+            status = compile_loop_prepare(script, names, count, consume, user, *times, diag, cap);
+            shutdown_start = monotonic_ns();
+        }
+        times->shutdown_ns = monotonic_ns() - shutdown_start;
+        return status;
+    } catch (const std::exception &error) { diagnostic(diag, cap, error.what()); return ZDAS_FRONTEND_HOST_ERROR; }
+    catch (...) { diagnostic(diag, cap, "unexpected V3 prepare host error"); return ZDAS_FRONTEND_HOST_ERROR; }
 }
 
 extern "C" ZDAS_EXPORT int zdas_frontend_memory_probe_v1(const char *root, const char *script,

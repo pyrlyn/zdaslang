@@ -82,6 +82,34 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    const bench_step = b.step("benchmark-providers", "Build only the Release loop benchmark hosts");
+    if (b.option([]const u8, "benchmark-adapter-dir", "Prebuilt Release frontend adapter directory")) |adapter_dir| {
+        if (optimize != .fast) @panic("benchmark hosts require -Doptimize=fast");
+        for ([_]bool{ true, false }) |use_llvm| {
+            if (!use_llvm and zjit_module == null) continue;
+            const config = b.addOptions();
+            config.addOption(bool, "use_llvm", use_llvm);
+            const host = b.addExecutable(.{
+                .name = if (use_llvm) "zdaslang-loop-bench-llvm" else "zdaslang-loop-bench-zjit",
+                .root_module = b.createModule(.{ .root_source_file = b.path("src/loop_bench.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+            });
+            host.root_module.addImport("bridge_c", bridge_c.createModule());
+            host.root_module.addOptions("benchmark_options", config);
+            host.root_module.addLibraryPath(.{ .cwd_relative = adapter_dir });
+            host.root_module.addRPath(.{ .cwd_relative = adapter_dir });
+            host.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
+            if (use_llvm) {
+                host.root_module.addImport("llvm_c", bindings.createModule());
+                host.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
+                host.root_module.addRPath(.{ .cwd_relative = lib_dir });
+                host.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+            } else host.root_module.addImport("pyrlyn_jit", zjit_module.?);
+            bench_step.dependOn(&b.addInstallArtifact(host, .{}).step);
+        }
+    } else {
+        bench_step.dependOn(&b.addFail("benchmark-providers requires -Dbenchmark-adapter-dir=<prebuilt Release adapter>").step);
+    }
+
     if (zjit_module) |native| {
         const zjit_probe = b.addExecutable(.{
             .name = "zdaslang-zjit-probe",

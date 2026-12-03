@@ -34,3 +34,5 @@ Pin fixture and dependency hashes; use paired alternating runs (at least five), 
 - **Next equivalent loop gate:** [Bridge V2 / V3 proposal](../../docs/BRIDGE_V2.md) records tested lazy branch regions and exact signed `[0,n)` range semantics, typed I32/U32 CFG, local SSA state and stock interpreter parity needed before comparing loop benchmarks.
 
 - **V3 functional gate:** [Verified exact stock range-loop kernels](../../docs/BRIDGE_V3.md) pass 132 stock/independent/native cases per LLVM and ZJIT (including all 16 stock benchmark seeds/100k combinations), 16 ABI tests, 5 mixed-batch refusals, prior regressions. No comparable Release timing yet.
+
+- **First own-vs-stock Release benchmark:** [OWN_RELEASE_BENCHMARK.md](../../docs/OWN_RELEASE_BENCHMARK.md), 3 alternating fresh-process trials, 144 independently verified samples. Own LLVM warm ~stock, ZJIT warm slower but preparation ~0.065 ms for two kernels. Workload wall-time reduction reflects skipped stock emitter/bootstrap and narrower native host scope, no whole-language/Context/AOT superiority claim.
