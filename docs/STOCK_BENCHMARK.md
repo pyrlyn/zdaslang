@@ -16,10 +16,11 @@ cmake -S benchmarks -B "$BUILD" -G Ninja \
 # Build official stock CLI and static runtime, NOT everything in the upstream repository.
 nice -n 15 cmake --build "$BUILD" --target daslang libDaScript_runtime --parallel 2
 python3 benchmarks/stock_tiers.py --upstream "$ROOT" --build "$BUILD" \
-  --out /absolute/new/benchmark-output --trials 3
+  --out /absolute/new/benchmark-output --trials 3 \
+  --llvm-runtime-dir /existing/llvm22/lib
 ```
 
-The wrapper enables LLVM and tree-sitter (the pinned `utils/CMakeLists.txt` references `tree_sitter_daslang` even with tests disabled), turns off unrelated optional SDKs/examples, uses Release `-O3 -DNDEBUG`, sets worker limit 2, and disallows FetchContent downloads. Dynamic CLI links the normal upstream tool/runtime; generated C++ standalone hosts link the upstream static runtime, matching the zero-parse C++ integration contract. `-exe` requests static linking; `-lib` emits a normal shared C library. These are explicit differing linkage policies, not a fair ship-size ranking until dependencies are accounted for.
+The wrapper enables LLVM and tree-sitter (the pinned `utils/CMakeLists.txt` references `tree_sitter_daslang` even with tests disabled), turns off unrelated optional SDKs/examples, uses Release `-O3 -DNDEBUG`, sets worker limit 2, and disallows FetchContent downloads. Dynamic CLI links the normal upstream tool/runtime; generated C++ standalone hosts link the upstream static runtime, matching the zero-parse C++ integration contract. `-exe` requests static linking; `-lib` emits a normal shared C library. These are explicit differing linkage policies, not a fair ship-size ranking until dependencies are accounted for. Optional `--llvm-runtime-dir` scopes the installed LLVM package dependency path to benchmark subprocesses only. On this Mac, upstream copied `LLVM.dll` without its Conda `libxml2.16.dylib` dependency; a direct loader test failed normally and succeeded with process-local `DYLD_FALLBACK_LIBRARY_PATH` pointing at the existing LLVM lib directory. No loader/system setting modification.
 
 ## Workload and gate
 

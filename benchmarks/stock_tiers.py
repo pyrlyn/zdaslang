@@ -13,6 +13,7 @@ import platform
 import re
 import statistics
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -75,6 +76,7 @@ def main():
     parser.add_argument("--build", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--llvm-runtime-dir", type=Path, help="Optional installed LLVM dependency directory for benchmark child processes only")
     args = parser.parse_args()
     if args.validate_log:
         validate(args.validate_log.read_text(), "ZDAS_TIER|false|false")
@@ -95,15 +97,23 @@ def main():
     if not cli.is_file():
         raise ValueError("build stock daslang and libDaScript_runtime first")
     out.mkdir(parents=False, exist_ok=False)
-    env = os.environ.copy()
+    # Avoid inherited Daslang tuning/cache policy changing this controlled run.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("DAS_")}
     # Run in the new scratch directory (not the user's cwd), disable application
     # AST cache and JIT DLL cache, do not pretend to flush the OS page cache.
     env["DAS_JOBQUE_THREADS"] = "2"
+    if args.llvm_runtime_dir:
+        dependency_dir = args.llvm_runtime_dir.resolve()
+        if not dependency_dir.is_dir():
+            raise ValueError("LLVM runtime dependency directory does not exist")
+        loader_variable = "DYLD_FALLBACK_LIBRARY_PATH" if platform.system() == "Darwin" else "LD_LIBRARY_PATH"
+        env[loader_variable] = str(dependency_dir) + (os.pathsep + env[loader_variable] if env.get(loader_variable) else "")
     compile_cmd = [str(cli), "-dasroot", str(upstream), "-no-module-cache"]
     source = str(HERE / "scalar_branch.das")
     report = {"pin": PIN, "platform": platform.platform(), "python": sys.version,
               "seed": SEED, "kernel_iterations": ROUNDS, "batches": BATCHES,
               "cache_policy": "AST + JIT DLL cache disabled; OS cache not flushed",
+              "llvm_runtime_dir": str(args.llvm_runtime_dir.resolve()) if args.llvm_runtime_dir else None,
               "cli_sha256": digest(cli), "fixture_sha256": digest(Path(source)),
               "cmake_cache_sha256": digest(build / "CMakeCache.txt"), "runs": []}
 
@@ -113,23 +123,30 @@ def main():
     def run(label, command, expected_tier=None, check_output=False, timeout=300):
         print(label, flush=True)
         start = time.perf_counter_ns()
+        process = subprocess.Popen([str(x) for x in command], env=env, cwd=out, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        timed_out = False
         try:
-            process = subprocess.run([str(x) for x in command], env=env, cwd=out, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True, check=False, timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            captured = exc.stdout or b""
-            (out / (label + ".log")).write_bytes(captured.encode() if isinstance(captured, str) else captured)
-            raise RuntimeError(f"timeout: {label}") from exc
+            stdout, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # Only terminate this command's own process group (compiler/linker children).
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                stdout, _ = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                stdout, _ = process.communicate()
         elapsed = time.perf_counter_ns() - start
-        (out / (label + ".log")).write_text(process.stdout)
+        (out / (label + ".log")).write_text(stdout)
         row = {"label": label, "command": [str(x) for x in command], "wall_ns": elapsed,
-               "exit": process.returncode}
+               "exit": process.returncode, "timeout": timed_out}
         report["runs"].append(row)
         save()
-        if process.returncode != 0:
+        if timed_out or process.returncode != 0:
             raise RuntimeError(f"{label} failed; see its log")
         if check_output:
-            row["samples"] = validate(process.stdout, expected_tier)
+            row["samples"] = validate(stdout, expected_tier)
             save()
         return row
 
@@ -203,6 +220,23 @@ def main():
         k = r % len(lanes)
         for name, command, tier, verify in lanes[k:] + lanes[:k]:
             run(f"{r}-{name}", command, tier, verify)
+    # Keep complete samples and also provide descriptive per-lane ranges.
+    groups = {}
+    for row in report["runs"]:
+        trial_prefix, _, name = row["label"].partition("-")
+        if not trial_prefix.isdigit():
+            continue
+        groups.setdefault(name, []).append(row)
+    report["summary"] = {}
+    for name, rows in groups.items():
+        wall = [row["wall_ns"] for row in rows]
+        result = {"n": len(rows), "wall_median_ns": statistics.median(wall), "wall_min_ns": min(wall), "wall_max_ns": max(wall)}
+        if "samples" in rows[0]:
+            result["warm_median_ns_by_kernel"] = {
+                kind: statistics.median(row["samples"][kind]["warm_median_ns"] for row in rows)
+                for kind in ("scalar", "branch")
+            }
+        report["summary"][name] = result
     report["complete"] = True
     save()
     print(out / "report.json")
