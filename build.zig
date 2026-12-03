@@ -55,26 +55,31 @@ pub fn build(b: *std.Build) void {
     probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
     b.installArtifact(probe);
     if (b.option([]const u8, "frontend-library-dir", "Optional pinned upstream C++ adapter directory")) |frontend_dir| {
-        const frontend_probe = b.addExecutable(.{
-            .name = "zdaslang-frontend-probe",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("src/frontend_probe.zig"),
-                .target = target,
-                .optimize = optimize,
-                .link_libc = true,
-            }),
-        });
-        frontend_probe.root_module.addImport("llvm_c", bindings.createModule());
-        frontend_probe.root_module.addImport("bridge_c", bridge_c.createModule());
-        frontend_probe.root_module.addOptions("provider_options", provider_options);
-        if (zjit_module) |native| frontend_probe.root_module.addImport("pyrlyn_jit", native);
-        frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
-        frontend_probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
-        frontend_probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
-        frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = frontend_dir });
-        frontend_probe.root_module.addRPath(.{ .cwd_relative = frontend_dir });
-        frontend_probe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
-        b.installArtifact(frontend_probe);
+        for ([_]struct { name: []const u8, path: []const u8 }{
+            .{ .name = "zdaslang-frontend-probe", .path = "src/frontend_probe.zig" },
+            .{ .name = "zdaslang-loop-probe", .path = "src/loop_probe.zig" },
+        }) |spec| {
+            const frontend_probe = b.addExecutable(.{
+                .name = spec.name,
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path(spec.path),
+                    .target = target,
+                    .optimize = optimize,
+                    .link_libc = true,
+                }),
+            });
+            frontend_probe.root_module.addImport("llvm_c", bindings.createModule());
+            frontend_probe.root_module.addImport("bridge_c", bridge_c.createModule());
+            frontend_probe.root_module.addOptions("provider_options", provider_options);
+            if (zjit_module) |native| frontend_probe.root_module.addImport("pyrlyn_jit", native);
+            frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
+            frontend_probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
+            frontend_probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+            frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = frontend_dir });
+            frontend_probe.root_module.addRPath(.{ .cwd_relative = frontend_dir });
+            frontend_probe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
+            b.installArtifact(frontend_probe);
+        }
     }
 
     if (zjit_module) |native| {

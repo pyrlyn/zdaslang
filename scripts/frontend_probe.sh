@@ -47,3 +47,8 @@ for mode in valid invalid unsupported memory-linear memory-persistent memory-ref
     esac
     "$out/install/bin/zdaslang-frontend-probe" "$mode" "$upstream" "$root/fixtures/$fixture"
 done
+
+"$out/install/bin/zdaslang-loop-probe" valid "$upstream" "$root/benchmarks/scalar_branch.das"
+for mode in unsigned_bound nonzero_range arbitrary_signed_cast other_local effect_loop; do
+    "$out/install/bin/zdaslang-loop-probe" "$mode" "$upstream" "$root/fixtures/loop_refused.das"
+done

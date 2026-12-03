@@ -4,7 +4,7 @@ An independent experimental compiler backend for [Daslang (formerly daScript)](h
 
 The first goal is a measurable alternative JIT backend, with shared typed lowering and LLVM code generation. Native AOT is a conditional second goal: upstream already supports both C++ AOT and direct LLVM binary/object emission, so ZDaslang must demonstrate a real advantage before committing to replacing either. Evaluate [ZJIT](https://github.com/pyrlyn/zjit) as an optional fast baseline tier and [ZGC](https://github.com/pyrlyn/zgc) as a separately gated runtime experiment, not as mandatory replacements.
 
-**Status:** real source JIT scalar and branch slices verified. The pinned upstream compiler analyzes two V1 U32 functions and six [V2 conditional functions](docs/BRIDGE_V2.md); Zig consumes their typed records and compares LLVM ORC native results with the upstream interpreter. The optional strict [ZJIT provider](docs/ZJIT_PROVIDER.md) also passes the same 416 stock-interpreter comparisons without native fallback. The regular Daslang runtime dispatch wrapper is not implemented yet. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
+**Status:** real source JIT scalar and branch slices verified. The pinned upstream compiler analyzes two V1 U32 functions, six [V2 conditional functions](docs/BRIDGE_V2.md), and two [V3 real benchmark range-loop functions](docs/BRIDGE_V3.md); Zig consumes their typed records and compares LLVM ORC native results with the upstream interpreter. The optional strict [ZJIT provider](docs/ZJIT_PROVIDER.md) also passes the same 548 stock-interpreter comparisons without native fallback. The regular Daslang runtime dispatch wrapper is not implemented yet. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
 
 ## Toolchain probe
 
@@ -14,11 +14,11 @@ Zig 0.17.1 and an installed LLVM 22 shared development library are required. No 
 scripts/probe.sh /path/to/llvm-config /new/empty/output-directory
 ```
 
-[Local verification](docs/PROBE.md): ORC JIT and linked AOT object both returned the expected results on arm64 macOS (Zig 0.17.1 / LLVM 22.1.8). The probe now consumes compiled C-origin [versioned typed records](docs/BRIDGE_V1.md) for two synthetic `u32` functions, validates/copies them, lowers using Zig/LLVM-C, verifies and executes with ORC LLJIT, emits an object from the same lowering, then compiles and executes a C harness against the object. The script also tests a synthetic V2 conditional and runs 12 focused ABI/validation tests. It does **not** establish integration, language parity, performance, or AOT superiority.
+[Local verification](docs/PROBE.md): ORC JIT and linked AOT object both returned the expected results on arm64 macOS (Zig 0.17.1 / LLVM 22.1.8). The probe now consumes compiled C-origin [versioned typed records](docs/BRIDGE_V1.md) for two synthetic `u32` functions, validates/copies them, lowers using Zig/LLVM-C, verifies and executes with ORC LLJIT, emits an object from the same lowering, then compiles and executes a C harness against the object. The script also tests a synthetic V2 conditional and runs 16 focused ABI/validation tests. It does **not** establish integration, language parity, performance, or AOT superiority.
 
 ## Pinned frontend probe
 
-[First real source verification](docs/FRONTEND_PROBE.md) plus [V2 conditional](docs/BRIDGE_V2.md): 416 interpreter/native comparisons per provider, type-invalid and unsupported-source refusal before native emission. Build the dedicated adapter against a fresh disposable upstream checkout at the exact pin:
+[First real source verification](docs/FRONTEND_PROBE.md) plus [V2 conditional](docs/BRIDGE_V2.md) and [V3 range-loop](docs/BRIDGE_V3.md): 548 interpreter/native comparisons per provider, type-invalid and unsupported-source refusal before native emission. Build the dedicated adapter against a fresh disposable upstream checkout at the exact pin:
 
 ```sh
 scripts/frontend_probe.sh /isolated/pinned/upstream /path/to/llvm-config /new/output-directory

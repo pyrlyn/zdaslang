@@ -413,3 +413,7 @@ test "V2 comparison and branch type checks fail closed" {
     nodes[5].type_tag = c.ZDAS_TYPE_BOOL;
     try testing.expectError(error.TypeMismatch, ingestVersioned(testing.allocator, &raw));
 }
+
+test {
+    _ = @import("bridge_loop.zig");
+}

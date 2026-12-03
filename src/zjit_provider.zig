@@ -6,6 +6,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const jit = @import("pyrlyn_jit");
 const bridge = @import("bridge.zig");
+const bridge_loop = @import("bridge_loop.zig");
 
 pub const Executable = struct {
     mapping: jit.JitRuntime.Function,
@@ -62,6 +63,10 @@ pub fn compilePair(allocator: std.mem.Allocator, function: *const bridge.Functio
         try emitRange(&f, block, mask, &params, values, function, 0, function.nodes.len);
         try f.emit(block, .{ .ret = values[function.return_node] });
     }
+    return finish(allocator, &f);
+}
+
+fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func) !Executable {
     try f.verifySsa(allocator);
     const types = try f.verifyTypeCheck(allocator);
     defer allocator.free(types);
@@ -70,8 +75,8 @@ pub fn compilePair(allocator: std.mem.Allocator, function: *const bridge.Functio
     var buffer = jit.CodeBuffer.init(allocator);
     defer buffer.deinit();
     switch (builtin.cpu.arch) {
-        .aarch64 => _ = try jit.aarch64_compiler.compile(allocator, &f, &buffer, .{}),
-        .x86_64 => _ = try jit.x86_64_compiler.compile(allocator, &f, &buffer, .{}),
+        .aarch64 => _ = try jit.aarch64_compiler.compile(allocator, f, &buffer, .{}),
+        .x86_64 => _ = try jit.x86_64_compiler.compile(allocator, f, &buffer, .{}),
         else => return error.UnsupportedHost,
     }
     const size = buffer.code().len;
@@ -118,4 +123,75 @@ fn emitRange(f: *jit.ir.Func, block: u32, mask: jit.ir.VReg, params: *const [2]j
             else => return error.UnsupportedNativeIr,
         }
     }
+}
+
+pub const LoopExecutable = struct {
+    native: Executable,
+    pub fn eval(self: LoopExecutable, seed: u32, n: i32) !u32 {
+        // Deliberately sign-extend n into the native i64 calling convention.
+        const fn_ty = *const fn (i64, i64) callconv(.c) i64;
+        const result = self.native.mapping.ptr(fn_ty)(seed, @as(i64, n));
+        if (result < 0 or result > std.math.maxInt(u32)) return error.NonCanonicalU32Result;
+        return @intCast(result);
+    }
+    pub fn deinit(self: LoopExecutable) void {
+        self.native.deinit();
+    }
+};
+
+pub fn compileLoop(allocator: std.mem.Allocator, loop: *const bridge_loop.Loop) !LoopExecutable {
+    if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
+    const function = &loop.body;
+    var f = jit.ir.Func.init(allocator);
+    defer f.deinit();
+    f.name = "zdas_v3_range";
+    f.params = 2;
+    f.num_vregs = 2;
+    const entry = try f.addBlock("entry");
+    const header = try f.addBlock("loop.header");
+    const body = try f.addBlock("loop.body");
+    const exit = try f.addBlock("loop.exit");
+    const mask = f.newVReg();
+    const zero = f.newVReg();
+    const one = f.newVReg();
+    const seed = f.newVReg();
+    try f.emit(entry, .{ .@"const" = .{ .dst = mask, .imm = std.math.maxInt(u32) } });
+    try f.emit(entry, .{ .@"const" = .{ .dst = zero, .imm = 0 } });
+    try f.emit(entry, .{ .@"const" = .{ .dst = one, .imm = 1 } });
+    try f.emit(entry, .{ .arith = .{ .op = .@"and", .dst = seed, .a = 0, .b = mask } });
+    const index = f.newVReg();
+    const acc = f.newVReg();
+    f.blocks.items[header].params = try f.alloc().dupe(jit.ir.VReg, &.{ index, acc });
+    try f.emit(entry, .{ .bra = .{ .target = header, .args = try f.alloc().dupe(jit.ir.VReg, &.{ zero, seed }) } });
+    // n lives in incoming signed i64 parameter 1. Header index is nonnegative.
+    try f.emit(header, .{ .cbr = .{ .cond = .lt, .a = index, .b = 1, .then = body, .@"else" = exit } });
+    const params = [_]jit.ir.VReg{ acc, index };
+    const values = try allocator.alloc(jit.ir.VReg, function.nodes.len);
+    defer allocator.free(values);
+    const root = function.nodes[function.return_node];
+    var latch = body;
+    var next_acc: jit.ir.VReg = undefined;
+    if (root.op == .if_u32) {
+        const cond = function.nodes[root.lhs];
+        try emitRange(&f, body, mask, &params, values, function, 0, root.lhs);
+        const yes = try f.addBlock("loop.true");
+        const no = try f.addBlock("loop.false");
+        latch = try f.addBlock("loop.latch");
+        next_acc = f.newVReg();
+        f.blocks.items[latch].params = try f.alloc().dupe(jit.ir.VReg, &.{next_acc});
+        try f.emit(body, .{ .cbr = .{ .cond = comparison(cond.op), .a = values[cond.lhs], .b = values[cond.rhs], .then = yes, .@"else" = no } });
+        try emitRange(&f, yes, mask, &params, values, function, root.lhs + 1, root.rhs + 1);
+        try f.emit(yes, .{ .bra = .{ .target = latch, .args = try f.alloc().dupe(jit.ir.VReg, &.{values[root.rhs]}) } });
+        try emitRange(&f, no, mask, &params, values, function, root.rhs + 1, root.immediate + 1);
+        try f.emit(no, .{ .bra = .{ .target = latch, .args = try f.alloc().dupe(jit.ir.VReg, &.{values[root.immediate]}) } });
+    } else {
+        try emitRange(&f, body, mask, &params, values, function, 0, function.nodes.len);
+        next_acc = values[function.return_node];
+    }
+    const next_index = f.newVReg();
+    try f.emit(latch, .{ .arith = .{ .op = .add, .dst = next_index, .a = index, .b = one } });
+    try f.emit(latch, .{ .bra = .{ .target = header, .args = try f.alloc().dupe(jit.ir.VReg, &.{ next_index, next_acc }) } });
+    try f.emit(exit, .{ .ret = acc });
+    if (f.blocks.items.len != loop.block_count) return error.InvalidLoopCfg;
+    return .{ .native = try finish(allocator, &f) };
 }
