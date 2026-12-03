@@ -11,6 +11,12 @@
             .hash = "zjit-0.4.0-thJb0a_6IgEPGc0tfEloT77PL2F49cq1FVRKIHVr0hSv",
             .lazy = true,
         },
+        // Optional isolated managed-POD lifetime proof. Not a stock allocator.
+        .zgc = .{
+            .url = "git+https://github.com/pyrlyn/zgc#25d2cc4af5c139c217bfca88549cc734dc5f0ed8",
+            .hash = "kxgc-0.1.0-qQGyHticBwCoXd748037m8vLMkwqou8L6CrJisZTdzjb",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "frontend", "fixtures", "scripts", "docs", "plan", "README.md" },
 }

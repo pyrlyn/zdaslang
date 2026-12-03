@@ -26,7 +26,7 @@ scripts/frontend_probe.sh /isolated/pinned/upstream /path/to/llvm-config /new/ou
 
 This uses stock parser/inference/interpreter (not upstream LLVM), a small C++ adapter, and the Zig LLVM consumer. It is a functional probe, not an optimized baseline or generalized embedding API. No real-source AOT or performance advantage is claimed.
 
-Enable the pinned optional ZJIT comparator with `ZDAS_ZJIT_PROVIDER=true scripts/frontend_probe.sh ...`. It uses the same validated typed records and checks its result against the interpreter; a native failure cannot hide behind LLVM. Default remains LLVM-only. The [ZGC contract](docs/ZGC_CONTRACT.md) records actual stock linear/persistent heap lifetime tests; ZGC is not linked and the upstream runtime allocators remain unchanged.
+Enable the pinned optional ZJIT comparator with `ZDAS_ZJIT_PROVIDER=true scripts/frontend_probe.sh ...`. It uses the same validated typed records and checks its result against the interpreter; a native failure cannot hide behind LLVM. Default remains LLVM-only. The [ZGC contract](docs/ZGC_CONTRACT.md) records stock linear/persistent lifetime tests and an opt-in standalone managed POD `gc-rc` proof (actual alloc/free counts balanced, no stock heap change). It is not linked into normal JIT/Context executables.
 
 ## Attribution
 
@@ -35,3 +35,5 @@ ZDaslang is not affiliated with or endorsed by Gaijin Entertainment. Daslang is 
 Stock Release baseline plan and reproducible harness: [docs/STOCK_BENCHMARK.md](docs/STOCK_BENCHMARK.md). Three real stock Release trials passed interpreter, uncached LLVM JIT, direct LLVM executable/library and C++ standalone AOT checksums. Stock JIT emitter bootstrap is the first measured latency target. The [first own-vs-stock Release comparison](docs/OWN_RELEASE_BENCHMARK.md) verifies three paired runs on the exact two V3 kernels: much lower workload preparation/launch time, comparable LLVM warm-kernel performance, native ZJIT slower warm with extremely fast setup. Context ABI and AOT comparison remain pending.
 
 Actual stock Context checks: both native providers pass scalar/V2 hybrid install, native invoke, interpreted caller, unchanged CMRES sentinel and restore gates; both installed V3 benchmark loops pass the original interpreted `main` checksums. See [Context dispatch](docs/CONTEXT_DISPATCH.md). No Debug timing comparison.
+
+Optional ZGC managed lifetime proof: `zig build test-zgc-managed -j1 -Dzgc-managed-probe=true -Dllvm-config=/path/to/llvm-config` uses the exact pinned RC collector with leakcheck and validates 52 stock-equivalent checksums plus ownership refusals/cleanup. No raw stock pointers or allocator swap.

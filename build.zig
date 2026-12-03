@@ -22,6 +22,22 @@ pub fn build(b: *std.Build) void {
         }) orelse return;
         break :blk dep.module("pyrlyn_jit");
     } else null;
+    const zgc_step = b.step("test-zgc-managed", "Run isolated pinned ZGC RC managed-POD lifetime proof");
+    if (b.option(bool, "zgc-managed-probe", "Opt-in ZGC managed POD, never stock heap replacement") orelse false) {
+        if (target.result.ptrBitWidth() != 64 or target.result.cpu.arch != b.graph.host.result.cpu.arch or target.result.os.tag != b.graph.host.result.os.tag) @panic("managed ZGC proof is 64-bit host-only");
+        const dep = b.lazyDependency("zgc", .{ .target = target, .optimize = optimize, .gc = @as([]const u8, "rc"), .leakcheck = true, .pool = false, .@"plain-malloc" = false }) orelse return;
+        const probe = b.addExecutable(.{
+            .name = "zdaslang-zgc-managed-probe",
+            .root_module = b.createModule(.{ .root_source_file = b.path("src/zgc_probe.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+        });
+        probe.root_module.addImport("kxgc", dep.module("kxgc"));
+        probe.root_module.addIncludePath(dep.path("."));
+        probe.root_module.addCSourceFile(.{ .file = b.path("src/zgc_runtime_hooks.c"), .flags = &.{ "-std=c11", "-DRT_LEAKCHECK=1" } });
+        probe.root_module.linkLibrary(dep.artifact("gc-rc"));
+        const run = b.addRunArtifact(probe);
+        run.has_side_effects = true;
+        zgc_step.dependOn(&run.step);
+    } else zgc_step.dependOn(&b.addFail("test-zgc-managed requires -Dzgc-managed-probe=true").step);
     const llvm_config = b.option([]const u8, "llvm-config", "Installed LLVM 22 llvm-config path") orelse "llvm-config";
     const version = trim(b.run(&.{ llvm_config, "--version" }));
     if (!std.mem.startsWith(u8, version, "22.")) @panic("LLVM 22 development package required");
