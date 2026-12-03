@@ -11,11 +11,13 @@ enum {
     ZDAS_DISPATCH_V4 = 4,
     ZDAS_DISPATCH_PAIR = 1,
     ZDAS_DISPATCH_LOOP = 2,
+    ZDAS_DISPATCH_SIGNED_PAIR = 3,
     ZDAS_DISPATCH_STRICT = 0,
     ZDAS_DISPATCH_HYBRID = 1,
     ZDAS_NATIVE_PAIR_U32 = 1,
     ZDAS_NATIVE_LOOP_I32 = 2,
-    ZDAS_NATIVE_WIDE_I64 = 3
+    ZDAS_NATIVE_WIDE_I64 = 3,
+    ZDAS_NATIVE_PAIR_I32 = 4
 };
 typedef struct zdas_dispatch_unit_v4 {
     uint32_t abi_version;

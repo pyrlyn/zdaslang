@@ -77,6 +77,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zdaslang-loop-probe", .path = "src/loop_probe.zig" },
             .{ .name = "zdaslang-dispatch-probe", .path = "src/dispatch_probe.zig" },
             .{ .name = "zdaslang", .path = "src/runner.zig" },
+            .{ .name = "zdaslang-signed-probe", .path = "src/signed_probe.zig" },
         }) |spec| {
             if ((std.mem.eql(u8, spec.name, "zdaslang-dispatch-probe") or std.mem.eql(u8, spec.name, "zdaslang")) and !want_dispatch) continue;
             const frontend_probe = b.addExecutable(.{
@@ -100,6 +101,7 @@ pub fn build(b: *std.Build) void {
             frontend_probe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
             b.installArtifact(frontend_probe);
             if (std.mem.eql(u8, spec.name, "zdaslang")) b.step("runner", "Build only the experimental selected-export CLI").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
+            if (std.mem.eql(u8, spec.name, "zdaslang-signed-probe")) b.step("signed-probe", "Build only signed source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
         }
     }
 

@@ -19,6 +19,13 @@ pub const Executable = struct {
         return @intCast(result);
     }
 
+    pub fn evalSigned(self: Executable, a: i32, b: i32) !i32 {
+        const fn_ty = *const fn (i64, i64) callconv(.c) i64;
+        const result = self.mapping.ptr(fn_ty)(@as(i64, a), @as(i64, b));
+        if (result < std.math.minInt(i32) or result > std.math.maxInt(i32)) return error.NonCanonicalI32Result;
+        return @intCast(result);
+    }
+
     pub fn deinit(self: Executable) void {
         self.mapping.release();
     }
@@ -66,6 +73,73 @@ pub fn compilePair(allocator: std.mem.Allocator, function: *const bridge.Functio
     return finish(allocator, &f);
 }
 
+// Signed V6 uses an explicitly sign-extended i64 ABI. Every I32
+// arithmetic result is truncated/sign-extended before another observation;
+// do not reuse the unsigned residue or unsigned predicate paths.
+fn sign32(f: *jit.ir.Func, block: u32, shift: jit.ir.VReg, value: jit.ir.VReg) !jit.ir.VReg {
+    const top = f.newVReg();
+    try f.emit(block, .{ .arith = .{ .op = .shl, .dst = top, .a = value, .b = shift } });
+    const dst = f.newVReg();
+    try f.emit(block, .{ .arith = .{ .op = .sar, .dst = dst, .a = top, .b = shift } });
+    return dst;
+}
+fn emitSignedRange(f: *jit.ir.Func, block: u32, shift: jit.ir.VReg, params: *const [2]jit.ir.VReg, values: []jit.ir.VReg, function: *const bridge.Function, start: usize, end: usize) !void {
+    for (function.nodes[start..end], start..) |node, i| {
+        if (node.ty != .i32) return error.UnsupportedType;
+        switch (node.op) {
+            .param => values[i] = params[node.lhs],
+            .constant => {
+                const dst = f.newVReg();
+                try f.emit(block, .{ .@"const" = .{ .dst = dst, .imm = @as(i32, @bitCast(node.immediate)) } });
+                values[i] = dst;
+            },
+            .add_wrap, .sub_wrap, .mul_wrap => {
+                const op: jit.ir.Arith = switch (node.op) {
+                    .add_wrap => .add,
+                    .sub_wrap => .sub,
+                    .mul_wrap => .mul,
+                    else => unreachable,
+                };
+                const wide = f.newVReg();
+                try f.emit(block, .{ .arith = .{ .op = op, .dst = wide, .a = values[node.lhs], .b = values[node.rhs] } });
+                values[i] = try sign32(f, block, shift, wide);
+            },
+            else => return error.UnsupportedNativeIr,
+        }
+    }
+}
+pub fn compileSignedPair(allocator: std.mem.Allocator, function: *const bridge.Function) !Executable {
+    if (function.version != 6 or function.parameters.len != 2 or function.parameters[0] != .i32 or function.parameters[1] != .i32 or function.result != .i32) return error.UnsupportedSignature;
+    if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
+    var f = jit.ir.Func.init(allocator);
+    defer f.deinit();
+    f.name = "zdas_scalar_i32_pair";
+    f.params = 2;
+    f.num_vregs = 2;
+    const entry = try f.addBlock("entry");
+    const shift = f.newVReg();
+    try f.emit(entry, .{ .@"const" = .{ .dst = shift, .imm = 32 } });
+    const params = [2]jit.ir.VReg{ try sign32(&f, entry, shift, 0), try sign32(&f, entry, shift, 1) };
+    const values = try allocator.alloc(jit.ir.VReg, function.nodes.len);
+    defer allocator.free(values);
+    const root = function.nodes[function.return_node];
+    if (root.op == .if_i32) {
+        const cond = function.nodes[root.lhs];
+        try emitSignedRange(&f, entry, shift, &params, values, function, 0, root.lhs);
+        const yes = try f.addBlock("if.true");
+        const no = try f.addBlock("if.false");
+        try f.emit(entry, .{ .cbr = .{ .cond = comparison(cond.op), .a = values[cond.lhs], .b = values[cond.rhs], .then = yes, .@"else" = no } });
+        try emitSignedRange(&f, yes, shift, &params, values, function, root.lhs + 1, root.rhs + 1);
+        try f.emit(yes, .{ .ret = values[root.rhs] });
+        try emitSignedRange(&f, no, shift, &params, values, function, root.rhs + 1, root.immediate + 1);
+        try f.emit(no, .{ .ret = values[root.immediate] });
+    } else {
+        try emitSignedRange(&f, entry, shift, &params, values, function, 0, function.nodes.len);
+        try f.emit(entry, .{ .ret = values[function.return_node] });
+    }
+    return finish(allocator, &f);
+}
+
 fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func) !Executable {
     try f.verifySsa(allocator);
     const types = try f.verifyTypeCheck(allocator);
@@ -91,6 +165,10 @@ fn comparison(op: bridge.Op) jit.ir.CondCode {
         .cmp_ule => .ule,
         .cmp_ugt => .ugt,
         .cmp_uge => .uge,
+        .cmp_slt => .lt,
+        .cmp_sle => .le,
+        .cmp_sgt => .gt,
+        .cmp_sge => .ge,
         .cmp_eq => .eq,
         .cmp_ne => .ne,
         else => unreachable,

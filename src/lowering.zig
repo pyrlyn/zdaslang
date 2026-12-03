@@ -6,7 +6,7 @@ const bridge_loop = @import("bridge_loop.zig");
 
 fn llvmType(ctx: llvm.LLVMContextRef, ty: bridge.Type) llvm.LLVMTypeRef {
     return switch (ty) {
-        .u32 => llvm.LLVMInt32TypeInContext(ctx),
+        .u32, .i32 => llvm.LLVMInt32TypeInContext(ctx),
         .boolean => llvm.LLVMInt1TypeInContext(ctx),
     };
 }
@@ -17,6 +17,10 @@ fn comparison(op: bridge.Op) llvm.LLVMIntPredicate {
         .cmp_ule => llvm.LLVMIntULE,
         .cmp_ugt => llvm.LLVMIntUGT,
         .cmp_uge => llvm.LLVMIntUGE,
+        .cmp_slt => llvm.LLVMIntSLT,
+        .cmp_sle => llvm.LLVMIntSLE,
+        .cmp_sgt => llvm.LLVMIntSGT,
+        .cmp_sge => llvm.LLVMIntSGE,
         .cmp_eq => llvm.LLVMIntEQ,
         .cmp_ne => llvm.LLVMIntNE,
         else => unreachable,
@@ -31,8 +35,8 @@ fn emitRange(ctx: llvm.LLVMContextRef, builder: llvm.LLVMBuilderRef, fn_value: l
             .add_wrap => llvm.LLVMBuildAdd(builder, values[node.lhs], values[node.rhs], "add"),
             .sub_wrap => llvm.LLVMBuildSub(builder, values[node.lhs], values[node.rhs], "sub"),
             .mul_wrap => llvm.LLVMBuildMul(builder, values[node.lhs], values[node.rhs], "mul"),
-            .cmp_ult, .cmp_ule, .cmp_ugt, .cmp_uge, .cmp_eq, .cmp_ne => llvm.LLVMBuildICmp(builder, comparison(node.op), values[node.lhs], values[node.rhs], "cond"),
-            .if_u32 => unreachable, // handled as control flow, never eager value selection
+            .cmp_ult, .cmp_ule, .cmp_ugt, .cmp_uge, .cmp_slt, .cmp_sle, .cmp_sgt, .cmp_sge, .cmp_eq, .cmp_ne => llvm.LLVMBuildICmp(builder, comparison(node.op), values[node.lhs], values[node.rhs], "cond"),
+            .if_u32, .if_i32 => unreachable, // handled as control flow, never eager value selection
         };
     }
 }
@@ -52,7 +56,7 @@ pub fn addFunction(allocator: std.mem.Allocator, ctx: llvm.LLVMContextRef, mod: 
     defer llvm.LLVMDisposeBuilder(builder);
     llvm.LLVMPositionBuilderAtEnd(builder, llvm.LLVMAppendBasicBlockInContext(ctx, fn_value, "entry"));
     const root = function.nodes[function.return_node];
-    if (root.op == .if_u32) {
+    if (root.op.isConditional()) {
         // V2 validates three isolated regions. Only the condition is evaluated
         // before the branch; each selected arm evaluates its own expression.
         emitRange(ctx, builder, fn_value, function, values, 0, root.lhs + 1, null);

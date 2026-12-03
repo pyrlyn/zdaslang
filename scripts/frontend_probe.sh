@@ -55,6 +55,14 @@ for mode in unsigned_bound nonzero_range arbitrary_signed_cast other_local effec
     "$out/install/bin/zdaslang-loop-probe" "$mode" "$upstream" "$root/fixtures/loop_refused.das"
 done
 
+"$out/install/bin/zdaslang-signed-probe" valid "$upstream" "$root/fixtures/signed_scalar.das"
+for mode in signed_div signed_mod signed_shift signed_cast signed_effect signed_nested; do
+    "$out/install/bin/zdaslang-signed-probe" "$mode" "$upstream" "$root/fixtures/signed_refused.das"
+done
+if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/signed_context_probe.py" "$out/install/bin/zdaslang" "$upstream" "$root/fixtures/signed_scalar.das"
+fi
+
 providers=llvm
 if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then providers="llvm zjit"; fi
 for provider in $providers; do
