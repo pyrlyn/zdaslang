@@ -1,0 +1,43 @@
+#!/bin/sh
+# Use a disposable, tracked-clean, exact upstream checkout: upstream CMake
+# writes its libraries/generated outputs into that checkout. No downloads,
+# installs, deletion or existing-output replacement by this script.
+set -eu
+if [ "$#" -ne 3 ]; then
+    echo "usage: $0 /isolated/pinned/upstream /path/to/llvm-config /new/output-directory" >&2
+    exit 2
+fi
+upstream=$(cd "$1" && pwd)
+llvm_config=$2
+out=$3
+if [ -e "$out" ]; then
+    echo "output path already exists: $out" >&2
+    exit 2
+fi
+pin=354993026c249ba1c13dd4393b54e34681777951
+if [ "$(git -C "$upstream" rev-parse HEAD)" != "$pin" ] || ! git -C "$upstream" diff --quiet HEAD --; then
+    echo "expected tracked-clean upstream $pin" >&2
+    exit 2
+fi
+mkdir "$out"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")/.."
+root=$(pwd)
+# Debug without debug sections for this functional experiment only (not a
+# performance baseline). Use checked-in generated parsers; no optional SDKs.
+cmake -S frontend -B "$out/frontend" -G Ninja -DZDAS_UPSTREAM_DIR="$upstream" \
+    -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' \
+    -DCMAKE_INSTALL_PREFIX="$out/not-installed"
+cmake --build "$out/frontend" --target zdaslang_frontend --parallel 2
+export ZIG_LOCAL_CACHE_DIR="$out/zig-cache"
+export ZIG_GLOBAL_CACHE_DIR="$out/zig-global-cache"
+zig build test -j1 -Dllvm-config="$llvm_config"
+zig build -j1 -Dllvm-config="$llvm_config" -Dfrontend-library-dir="$out/frontend/bridge-lib" --prefix "$out/install"
+for mode in valid invalid unsupported; do
+    case "$mode" in
+        valid) fixture=pod_uint.das;;
+        invalid) fixture=pod_uint_invalid.das;;
+        unsupported) fixture=pod_uint_unsupported.das;;
+    esac
+    "$out/install/bin/zdaslang-frontend-probe" "$mode" "$upstream" "$root/fixtures/$fixture"
+done

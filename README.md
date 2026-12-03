@@ -4,7 +4,7 @@ An independent experimental compiler backend for [Daslang (formerly daScript)](h
 
 The first goal is a measurable alternative JIT backend, with shared typed lowering and LLVM code generation. Native AOT is a conditional second goal: upstream already supports both C++ AOT and direct LLVM binary/object emission, so ZDaslang must demonstrate a real advantage before committing to replacing either. Evaluate [ZJIT](https://github.com/pyrlyn/zjit) as an optional fast baseline tier and [ZGC](https://github.com/pyrlyn/zgc) as a separately gated runtime experiment, not as mandatory replacements.
 
-**Status:** pre-integration research; the synthetic C ABI handoff and scalar LLVM consumer are verified. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
+**Status:** first real source JIT slice verified. The pinned upstream compiler analyzes two small U32 functions; Zig consumes their typed AST snapshots and compares ORC native results with the upstream interpreter. The regular Daslang runtime dispatch wrapper is not implemented yet. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
 
 ## Toolchain probe
 
@@ -15,6 +15,16 @@ scripts/probe.sh /path/to/llvm-config /new/empty/output-directory
 ```
 
 [Local verification](docs/PROBE.md): ORC JIT and linked AOT object both returned the expected results on arm64 macOS (Zig 0.17.1 / LLVM 22.1.8). The probe now consumes compiled C-origin [versioned typed records](docs/BRIDGE_V1.md) for two synthetic `u32` functions, validates/copies them, lowers using Zig/LLVM-C, verifies and executes with ORC LLJIT, emits an object from the same lowering, then compiles and executes a C harness against the object. The script also runs 7 focused ABI/validation tests. It does **not** establish integration, language parity, performance, or AOT superiority.
+
+## Pinned frontend probe
+
+[First real source verification](docs/FRONTEND_PROBE.md): 104 interpreter/native comparisons, type-invalid and unsupported-source refusal before native emission. Build the dedicated adapter against a fresh disposable upstream checkout at the exact pin:
+
+```sh
+scripts/frontend_probe.sh /isolated/pinned/upstream /path/to/llvm-config /new/output-directory
+```
+
+This uses stock parser/inference/interpreter (not upstream LLVM), a small C++ adapter, and the Zig LLVM consumer. It is a functional probe, not an optimized baseline or generalized embedding API. No real-source AOT or performance advantage is claimed.
 
 ## Attribution
 
