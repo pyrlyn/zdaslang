@@ -141,17 +141,31 @@ fn runLlvm(state: *State) !void {
     dispose_jit = false;
     try orcError(llvm.LLVMOrcDisposeLLJIT(jit));
 }
-fn runZjit(state: *State) !void {
+fn runZjit(state: *State, mode: []const u8) !void {
+    const baseline = std.mem.eql(u8, mode, "every-op") or std.mem.eql(u8, mode, "dump-every-op");
+    const dumping = std.mem.startsWith(u8, mode, "dump-");
+    if (!baseline and !std.mem.eql(u8, mode, "observation-only") and !std.mem.eql(u8, mode, "dump-observation-only")) return error.UnknownMaskPolicy;
+    const policy: zjit.MaskPolicy = if (baseline) .every_op else .observation_only;
     const start = now();
-    const scalar = try zjit.compileLoop(state.allocator, &state.slots[0].?);
+    const scalar = try zjit.compileLoopWithPolicy(state.allocator, &state.slots[0].?, policy);
     defer scalar.deinit();
-    const branch = try zjit.compileLoop(state.allocator, &state.slots[1].?);
+    const branch = try zjit.compileLoopWithPolicy(state.allocator, &state.slots[1].?, policy);
     defer branch.deinit();
     const ready_ns = now() - start;
     phase("provider_ready_ns", ready_ns);
     const Call = *const fn (i64, i64) callconv(.c) i64;
     const calls = [_]Call{ scalar.native.mapping.ptr(Call), branch.native.mapping.ptr(Call) };
     std.debug.print("ZDAS_OWN_CODE|{d}|{d}\nZDAS_OWN_TIER|zjit|2\n", .{ scalar.native.code_bytes, branch.native.code_bytes });
+    std.debug.print("ZDAS_MASK_POLICY|{s}\n", .{@tagName(policy)});
+    if (dumping) {
+        // Exact initialized code prefix; no addresses or unrelated memory.
+        for ([_]zjit.Executable{ scalar.native, branch.native }, labels) |item, name| {
+            std.debug.print("ZDAS_NATIVE_HEX|{s}|", .{name});
+            for (item.mapping.mem[0..item.code_bytes]) |byte| std.debug.print("{x:0>2}", .{byte});
+            std.debug.print("\n", .{});
+        }
+    }
+
     for (0..8) |r| {
         const seed = 123456789 + @as(u32, @intCast(r));
         for (calls, labels) |call, kind| {
@@ -166,7 +180,7 @@ fn runZjit(state: *State) !void {
 pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const args = try init.minimal.args.toSlice(allocator);
-    if (args.len != 3) return error.ExpectedRootScript;
+    if (args.len != 3 and (options.use_llvm or args.len != 4)) return error.ExpectedRootScript;
     var state: State = .{ .allocator = allocator };
     defer state.deinit();
     var timing: c.zdas_loop_prepare_times_v3 = std.mem.zeroes(c.zdas_loop_prepare_times_v3);
@@ -184,5 +198,5 @@ pub fn main(init: std.process.Init) !void {
     phase("export_ns", timing.export_ns);
     phase("ingest_ns", timing.callback_ns);
     phase("frontend_shutdown_ns", timing.shutdown_ns);
-    if (options.use_llvm) try runLlvm(&state) else try runZjit(&state);
+    if (options.use_llvm) try runLlvm(&state) else try runZjit(&state, if (args.len == 4) args[3] else "observation-only");
 }

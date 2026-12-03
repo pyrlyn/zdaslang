@@ -1,7 +1,7 @@
 //! Strict native ZJIT provider for the existing owned scalar Bridge V1/V2.
 //! ZJIT's verified scalar IR uses i64, so the provider ABI is deliberately
-//! i64(i64, i64), not a presumed U32 calling convention. Every U32 value is
-//! masked to low 32 bits; wrap arithmetic is independent of host widening.
+//! i64(i64, i64), not a presumed U32 calling convention. Pair values are
+//! canonically masked; V3 loops can defer low32 masks through modular arithmetic.
 const std = @import("std");
 const builtin = @import("builtin");
 const jit = @import("pyrlyn_jit");
@@ -51,16 +51,16 @@ pub fn compilePair(allocator: std.mem.Allocator, function: *const bridge.Functio
     if (root.op == .if_u32) {
         const cond = function.nodes[root.lhs];
         // Unsigned U32 operands have been zero-extended/masked in this IR.
-        try emitRange(&f, block, mask, &params, values, function, 0, root.lhs);
+        try emitRange(&f, block, mask, &params, values, function, 0, root.lhs, null);
         const yes = try f.addBlock("if.true");
         const no = try f.addBlock("if.false");
         try f.emit(block, .{ .cbr = .{ .cond = comparison(cond.op), .a = values[cond.lhs], .b = values[cond.rhs], .then = yes, .@"else" = no } });
-        try emitRange(&f, yes, mask, &params, values, function, root.lhs + 1, root.rhs + 1);
+        try emitRange(&f, yes, mask, &params, values, function, root.lhs + 1, root.rhs + 1, null);
         try f.emit(yes, .{ .ret = values[root.rhs] });
-        try emitRange(&f, no, mask, &params, values, function, root.rhs + 1, root.immediate + 1);
+        try emitRange(&f, no, mask, &params, values, function, root.rhs + 1, root.immediate + 1, null);
         try f.emit(no, .{ .ret = values[root.immediate] });
     } else {
-        try emitRange(&f, block, mask, &params, values, function, 0, function.nodes.len);
+        try emitRange(&f, block, mask, &params, values, function, 0, function.nodes.len, null);
         try f.emit(block, .{ .ret = values[function.return_node] });
     }
     return finish(allocator, &f);
@@ -97,15 +97,20 @@ fn comparison(op: bridge.Op) jit.ir.CondCode {
     };
 }
 
-fn emitRange(f: *jit.ir.Func, block: u32, mask: jit.ir.VReg, params: *const [2]jit.ir.VReg, values: []jit.ir.VReg, function: *const bridge.Function, start: usize, end: usize) !void {
+fn emitRange(f: *jit.ir.Func, block: u32, mask: jit.ir.VReg, params: *const [2]jit.ir.VReg, values: []jit.ir.VReg, function: *const bridge.Function, start: usize, end: usize, canonical: ?[]bool) !void {
     for (function.nodes[start..end], start..) |node, i| {
         if (node.ty != .u32) return error.UnsupportedType;
         switch (node.op) {
-            .param => values[i] = params[node.lhs],
+            .param => {
+                values[i] = params[node.lhs];
+                // V3 parameter 0 is carried residue, parameter 1 is bounded index.
+                if (canonical) |known| known[i] = node.lhs == 1;
+            },
             .constant => {
                 const dst = f.newVReg();
                 try f.emit(block, .{ .@"const" = .{ .dst = dst, .imm = node.immediate } });
                 values[i] = dst;
+                if (canonical) |known| known[i] = true;
             },
             .add_wrap, .sub_wrap, .mul_wrap => {
                 const op: jit.ir.Arith = switch (node.op) {
@@ -116,14 +121,28 @@ fn emitRange(f: *jit.ir.Func, block: u32, mask: jit.ir.VReg, params: *const [2]j
                 };
                 const wide = f.newVReg();
                 try f.emit(block, .{ .arith = .{ .op = op, .dst = wide, .a = values[node.lhs], .b = values[node.rhs] } });
-                const dst = f.newVReg();
-                try f.emit(block, .{ .arith = .{ .op = .@"and", .dst = dst, .a = wide, .b = mask } });
-                values[i] = dst;
+                if (canonical) |known| {
+                    // Reduction mod 2^32 is a ring homomorphism from mod 2^64.
+                    // Add/sub/mul do not inspect high bits; all observable
+                    // comparisons/returns canonicalize first.
+                    values[i] = wide;
+                    known[i] = false;
+                } else {
+                    values[i] = try low32(f, block, mask, wide);
+                }
             },
             else => return error.UnsupportedNativeIr,
         }
     }
 }
+
+fn low32(f: *jit.ir.Func, block: u32, mask: jit.ir.VReg, value: jit.ir.VReg) !jit.ir.VReg {
+    const dst = f.newVReg();
+    try f.emit(block, .{ .arith = .{ .op = .@"and", .dst = dst, .a = value, .b = mask } });
+    return dst;
+}
+
+pub const MaskPolicy = enum { every_op, observation_only };
 
 pub const LoopExecutable = struct {
     native: Executable,
@@ -140,6 +159,11 @@ pub const LoopExecutable = struct {
 };
 
 pub fn compileLoop(allocator: std.mem.Allocator, loop: *const bridge_loop.Loop) !LoopExecutable {
+    return compileLoopWithPolicy(allocator, loop, .observation_only);
+}
+
+/// Explicit old policy remains available to the same-workload benchmark.
+pub fn compileLoopWithPolicy(allocator: std.mem.Allocator, loop: *const bridge_loop.Loop, policy: MaskPolicy) !LoopExecutable {
     if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
     const function = &loop.body;
     var f = jit.ir.Func.init(allocator);
@@ -154,11 +178,10 @@ pub fn compileLoop(allocator: std.mem.Allocator, loop: *const bridge_loop.Loop) 
     const mask = f.newVReg();
     const zero = f.newVReg();
     const one = f.newVReg();
-    const seed = f.newVReg();
     try f.emit(entry, .{ .@"const" = .{ .dst = mask, .imm = std.math.maxInt(u32) } });
     try f.emit(entry, .{ .@"const" = .{ .dst = zero, .imm = 0 } });
     try f.emit(entry, .{ .@"const" = .{ .dst = one, .imm = 1 } });
-    try f.emit(entry, .{ .arith = .{ .op = .@"and", .dst = seed, .a = 0, .b = mask } });
+    const seed = if (policy == .every_op) try low32(&f, entry, mask, 0) else 0;
     const index = f.newVReg();
     const acc = f.newVReg();
     f.blocks.items[header].params = try f.alloc().dupe(jit.ir.VReg, &.{ index, acc });
@@ -168,30 +191,35 @@ pub fn compileLoop(allocator: std.mem.Allocator, loop: *const bridge_loop.Loop) 
     const params = [_]jit.ir.VReg{ acc, index };
     const values = try allocator.alloc(jit.ir.VReg, function.nodes.len);
     defer allocator.free(values);
+    const known: ?[]bool = if (policy == .observation_only) try allocator.alloc(bool, function.nodes.len) else null;
+    defer if (known) |items| allocator.free(items);
     const root = function.nodes[function.return_node];
     var latch = body;
     var next_acc: jit.ir.VReg = undefined;
     if (root.op == .if_u32) {
         const cond = function.nodes[root.lhs];
-        try emitRange(&f, body, mask, &params, values, function, 0, root.lhs);
+        try emitRange(&f, body, mask, &params, values, function, 0, root.lhs, known);
         const yes = try f.addBlock("loop.true");
         const no = try f.addBlock("loop.false");
         latch = try f.addBlock("loop.latch");
         next_acc = f.newVReg();
         f.blocks.items[latch].params = try f.alloc().dupe(jit.ir.VReg, &.{next_acc});
-        try f.emit(body, .{ .cbr = .{ .cond = comparison(cond.op), .a = values[cond.lhs], .b = values[cond.rhs], .then = yes, .@"else" = no } });
-        try emitRange(&f, yes, mask, &params, values, function, root.lhs + 1, root.rhs + 1);
+        const lhs = if (known != null and !known.?[cond.lhs]) try low32(&f, body, mask, values[cond.lhs]) else values[cond.lhs];
+        const rhs = if (known != null and !known.?[cond.rhs]) try low32(&f, body, mask, values[cond.rhs]) else values[cond.rhs];
+        try f.emit(body, .{ .cbr = .{ .cond = comparison(cond.op), .a = lhs, .b = rhs, .then = yes, .@"else" = no } });
+        try emitRange(&f, yes, mask, &params, values, function, root.lhs + 1, root.rhs + 1, known);
         try f.emit(yes, .{ .bra = .{ .target = latch, .args = try f.alloc().dupe(jit.ir.VReg, &.{values[root.rhs]}) } });
-        try emitRange(&f, no, mask, &params, values, function, root.rhs + 1, root.immediate + 1);
+        try emitRange(&f, no, mask, &params, values, function, root.rhs + 1, root.immediate + 1, known);
         try f.emit(no, .{ .bra = .{ .target = latch, .args = try f.alloc().dupe(jit.ir.VReg, &.{values[root.immediate]}) } });
     } else {
-        try emitRange(&f, body, mask, &params, values, function, 0, function.nodes.len);
+        try emitRange(&f, body, mask, &params, values, function, 0, function.nodes.len, known);
         next_acc = values[function.return_node];
     }
     const next_index = f.newVReg();
     try f.emit(latch, .{ .arith = .{ .op = .add, .dst = next_index, .a = index, .b = one } });
     try f.emit(latch, .{ .bra = .{ .target = header, .args = try f.alloc().dupe(jit.ir.VReg, &.{ next_index, next_acc }) } });
-    try f.emit(exit, .{ .ret = acc });
+    const result = if (policy == .observation_only) try low32(&f, exit, mask, acc) else acc;
+    try f.emit(exit, .{ .ret = result });
     if (f.blocks.items.len != loop.block_count) return error.InvalidLoopCfg;
     return .{ .native = try finish(allocator, &f) };
 }

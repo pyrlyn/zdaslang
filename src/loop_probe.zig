@@ -13,6 +13,7 @@ const State = struct {
     consumed: usize = 0,
     checks: usize = 0,
     zjit_checks: usize = 0,
+    mask_boundary: bool = false,
 };
 
 fn checkOrc(err: llvm.LLVMErrorRef) !void {
@@ -78,7 +79,7 @@ fn buildModule(allocator: std.mem.Allocator, jit: llvm.LLVMOrcLLJITRef, ctx: llv
     return mod;
 }
 
-fn oracle(name: []const u8, seed: u32, n: i32) !u32 {
+fn oracle(name: []const u8, seed: u32, n: i32, mask_boundary: bool) !u32 {
     const scalar = std.mem.eql(u8, name, "scalar_loop");
     if (!scalar and !std.mem.eql(u8, name, "branch_loop")) return error.UnknownFixture;
     // The independent fixture oracle bounds test work, not compiled semantics.
@@ -87,6 +88,10 @@ fn oracle(name: []const u8, seed: u32, n: i32) !u32 {
     var acc = seed;
     for (0..@as(usize, @intCast(n))) |i| {
         const index: u32 = @intCast(i);
+        if (mask_boundary) {
+            acc = if (scalar) ((acc -% 0xffffffff) *% 0xfffffffb) +% index else if ((acc *% 0xfffffffb) +% index < index -% 0x80000000) ((acc -% index) *% 22695477) +% 1 else ((acc +% index) *% 1664525) +% 1013904223;
+            continue;
+        }
         acc = if (scalar or acc < 0x80000000) ((acc +% index) *% 1664525) +% 1013904223 else ((acc -% index) *% 22695477) +% 1;
     }
     return acc;
@@ -116,7 +121,7 @@ fn compare(state: *State, name: []const u8, raw: *const c.zdas_loop_v3, cases: [
     var negatives: usize = 0;
     var long_cases: usize = 0;
     for (cases) |sample| {
-        const expected = try oracle(name, sample.seed, sample.n);
+        const expected = try oracle(name, sample.seed, sample.n, state.mask_boundary);
         if (sample.n <= 0) negatives += 1;
         if (sample.n == 100000) long_cases += 1;
         const native = call(sample.seed, sample.n);
@@ -129,11 +134,15 @@ fn compare(state: *State, name: []const u8, raw: *const c.zdas_loop_v3, cases: [
     if (options.zjit_enabled) {
         const native = try zjit.compileLoop(state.allocator, &loop);
         defer native.deinit();
+        const baseline = try zjit.compileLoopWithPolicy(state.allocator, &loop, .every_op);
+        defer baseline.deinit();
         for (cases) |sample| {
-            if (try native.eval(sample.seed, sample.n) != sample.result) return error.ZjitLoopParityMismatch;
+            const optimized_value = try native.eval(sample.seed, sample.n);
+            const baseline_value = try baseline.eval(sample.seed, sample.n);
+            if (optimized_value != sample.result or baseline_value != sample.result) return error.ZjitLoopParityMismatch;
         }
         state.zjit_checks += cases.len;
-        std.debug.print("{s}: ZJIT {d} bytes, {d} interpreter/independent-oracle checks (PASS)\n", .{ name, native.native.code_bytes, cases.len });
+        std.debug.print("{s}: ZJIT {d}->{d} bytes, both mask policies {d} interpreter/independent-oracle checks (PASS)\n", .{ name, baseline.native.code_bytes, native.native.code_bytes, cases.len });
     }
     state.consumed += 1;
     state.checks += cases.len;
@@ -154,13 +163,14 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const args = try init.minimal.args.toSlice(allocator);
     if (args.len != 4) return error.ExpectedModeRootScript;
-    const valid = std.mem.eql(u8, args[1], "valid");
+    const mask_boundary = std.mem.eql(u8, args[1], "mask-boundary");
+    const valid = std.mem.eql(u8, args[1], "valid") or mask_boundary;
     if (llvm.LLVMInitializeNativeTarget() != 0 or llvm.LLVMInitializeNativeAsmPrinter() != 0) return error.UnsupportedHost;
     const valid_names = [_][*c]const u8{ "scalar_loop", "branch_loop" };
     const refused_names = [_][*c]const u8{ "supported_loop", args[1].ptr };
     if (!valid and !(std.mem.eql(u8, args[1], "unsigned_bound") or std.mem.eql(u8, args[1], "nonzero_range") or std.mem.eql(u8, args[1], "arbitrary_signed_cast") or std.mem.eql(u8, args[1], "other_local") or std.mem.eql(u8, args[1], "effect_loop"))) return error.UnknownMode;
     const names = if (valid) &valid_names else &refused_names;
-    var state: State = .{ .allocator = allocator };
+    var state: State = .{ .allocator = allocator, .mask_boundary = mask_boundary };
     var diagnostic: [1024]u8 = @splat(0);
     const status = c.zdas_frontend_loop_probe_v3(args[2].ptr, args[3].ptr, names.ptr, @intCast(names.len), consume, &state, &diagnostic, diagnostic.len);
     std.debug.print("V3 frontend status {d}: {s}\n", .{ status, std.mem.sliceTo(&diagnostic, 0) });
