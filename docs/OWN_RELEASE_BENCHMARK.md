@@ -92,3 +92,5 @@ ZJIT ready includes IR generation, validation, native codegen and mapping; no in
 ## Decision
 
 JIT latency is the first demonstrated meaningful opportunity. Keep the own LLVM path as the current warm-throughput baseline and explore ZJIT as a low-latency tier; investigate actual U32 native width/mask and register allocation costs before claiming warm gains, and install the exact upstream `Context` dispatch for representative benchmarks next. Expand effects, general CFG, coverage and compatibility with explicit strict/hybrid accounting. Measure cached stock DLL cold/warm and larger programs/ABI before generalizing. A new AOT remains conditional; this result is not an AOT comparison. ZGC remains separate and unlinked.
+
+Follow-on [V4 functional Context dispatcher](CONTEXT_DISPATCH.md) verifies the actual upstream Context installation and restoration for both providers in the static Debug adapter. It does not change this earlier Release plain-host comparison or establish same-Context Release timing; prebuilt dynamic stock instrumentation symbols remain unavailable.

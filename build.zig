@@ -55,10 +55,13 @@ pub fn build(b: *std.Build) void {
     probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
     b.installArtifact(probe);
     if (b.option([]const u8, "frontend-library-dir", "Optional pinned upstream C++ adapter directory")) |frontend_dir| {
+        const want_dispatch = b.option(bool, "context-dispatch", "Build static pinned Context instrumentation probe") orelse false;
         for ([_]struct { name: []const u8, path: []const u8 }{
             .{ .name = "zdaslang-frontend-probe", .path = "src/frontend_probe.zig" },
             .{ .name = "zdaslang-loop-probe", .path = "src/loop_probe.zig" },
+            .{ .name = "zdaslang-dispatch-probe", .path = "src/dispatch_probe.zig" },
         }) |spec| {
+            if (std.mem.eql(u8, spec.name, "zdaslang-dispatch-probe") and !want_dispatch) continue;
             const frontend_probe = b.addExecutable(.{
                 .name = spec.name,
                 .root_module = b.createModule(.{

@@ -37,7 +37,7 @@ target_include_directories(zdaslang_frontend PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../src"
     "${ZDAS_UPSTREAM_DIR}/include"
     "${ZDAS_UPSTREAM_DIR}/3rdparty/fmt/include")
-target_compile_definitions(zdaslang_frontend PRIVATE DAS_MAX_HW_JOBS=2)
+target_compile_definitions(zdaslang_frontend PRIVATE DAS_MAX_HW_JOBS=2 ZDAS_ENABLE_CONTEXT_DISPATCH=1)
 target_link_libraries(zdaslang_frontend PRIVATE libDaScript)
 set_target_properties(zdaslang_frontend PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bridge-lib"

@@ -32,7 +32,7 @@ cmake --build "$out/frontend" --target zdaslang_frontend --parallel 2
 export ZIG_LOCAL_CACHE_DIR="$out/zig-cache"
 export ZIG_GLOBAL_CACHE_DIR="$out/zig-global-cache"
 zig build test -j1 -Dllvm-config="$llvm_config"
-zig build -j1 -Dzjit-provider="${ZDAS_ZJIT_PROVIDER:-false}" -Dllvm-config="$llvm_config" -Dfrontend-library-dir="$out/frontend/bridge-lib" --prefix "$out/install"
+zig build -j1 -Dzjit-provider="${ZDAS_ZJIT_PROVIDER:-false}" -Dcontext-dispatch=true -Dllvm-config="$llvm_config" -Dfrontend-library-dir="$out/frontend/bridge-lib" --prefix "$out/install"
 if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then
     "$out/install/bin/zdaslang-zjit-probe"
 fi
@@ -51,4 +51,19 @@ done
 "$out/install/bin/zdaslang-loop-probe" valid "$upstream" "$root/benchmarks/scalar_branch.das"
 for mode in unsigned_bound nonzero_range arbitrary_signed_cast other_local effect_loop; do
     "$out/install/bin/zdaslang-loop-probe" "$mode" "$upstream" "$root/fixtures/loop_refused.das"
+done
+
+providers=llvm
+if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then providers="llvm zjit"; fi
+for provider in $providers; do
+    for mode in hybrid strict-refusal build-failure; do
+        "$out/install/bin/zdaslang-dispatch-probe" "$provider" "$mode" "$upstream" "$root/fixtures/runtime_dispatch_scalar.das"
+    done
+    log="$out/dispatch-$provider-loop.log"
+    if "$out/install/bin/zdaslang-dispatch-probe" "$provider" loop "$upstream" "$root/benchmarks/scalar_branch.das" > "$log" 2>&1; then
+        cat "$log"
+    else
+        cat "$log" >&2; exit 1
+    fi
+    python3 "$root/benchmarks/validate_dispatch.py" "$log"
 done
