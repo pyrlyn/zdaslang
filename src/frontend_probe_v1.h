@@ -32,6 +32,9 @@ extern "C" {
 int zdas_frontend_probe_v1(const char *das_root, const char *script_path,
     const char *const *names, uint32_t name_count,
     zdas_frontend_consumer_v1 consume, void *user, char *diagnostic, size_t diagnostic_size);
+/* Stock interpreter lifetime oracle only: does not invoke a native consumer. */
+int zdas_frontend_memory_probe_v1(const char *das_root, const char *script_path,
+    uint32_t persistent_heap, char *diagnostic, size_t diagnostic_size);
 #ifdef __cplusplus
 }
 #endif

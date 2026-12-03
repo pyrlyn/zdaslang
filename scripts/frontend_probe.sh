@@ -32,12 +32,16 @@ cmake --build "$out/frontend" --target zdaslang_frontend --parallel 2
 export ZIG_LOCAL_CACHE_DIR="$out/zig-cache"
 export ZIG_GLOBAL_CACHE_DIR="$out/zig-global-cache"
 zig build test -j1 -Dllvm-config="$llvm_config"
-zig build -j1 -Dllvm-config="$llvm_config" -Dfrontend-library-dir="$out/frontend/bridge-lib" --prefix "$out/install"
-for mode in valid invalid unsupported; do
+zig build -j1 -Dzjit-provider="${ZDAS_ZJIT_PROVIDER:-false}" -Dllvm-config="$llvm_config" -Dfrontend-library-dir="$out/frontend/bridge-lib" --prefix "$out/install"
+if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then
+    "$out/install/bin/zdaslang-zjit-probe"
+fi
+for mode in valid invalid unsupported memory-linear memory-persistent memory-refusal; do
     case "$mode" in
         valid) fixture=pod_uint.das;;
         invalid) fixture=pod_uint_invalid.das;;
         unsupported) fixture=pod_uint_unsupported.das;;
+        memory-*) fixture=memory_lifetime.das;;
     esac
     "$out/install/bin/zdaslang-frontend-probe" "$mode" "$upstream" "$root/fixtures/$fixture"
 done

@@ -5,11 +5,14 @@ const llvm = @import("llvm_c");
 const c = @import("bridge_c");
 const bridge = @import("bridge.zig");
 const lowering = @import("lowering.zig");
+const options = @import("provider_options");
+const zjit = if (options.zjit_enabled) @import("zjit_provider.zig") else struct {};
 
 const State = struct {
     allocator: std.mem.Allocator,
     consumed: usize = 0,
     checks: usize = 0,
+    zjit_checks: usize = 0,
 };
 
 fn checkOrc(err: llvm.LLVMErrorRef) !void {
@@ -72,6 +75,17 @@ fn compare(state: *State, name: []const u8, raw: *const c.zdas_function_v1, case
     }
     dispose_needed = false;
     try checkOrc(llvm.LLVMOrcDisposeLLJIT(jit));
+    if (options.zjit_enabled) {
+        // Independently compile this *same* analyzed snapshot with native ZJIT.
+        // An opt-in native provider failure fails the probe, never falls back.
+        const executable = try zjit.compilePair(state.allocator, &snapshot);
+        defer executable.deinit();
+        for (cases) |sample| {
+            if (try executable.eval(sample.a, sample.b) != sample.result) return error.ZjitParityMismatch;
+        }
+        state.zjit_checks += cases.len;
+        std.debug.print("{s}: ZJIT native {d} bytes, {d} interpreter parity checks (PASS)\n", .{ name, executable.code_bytes, cases.len });
+    }
     state.consumed += 1;
     state.checks += cases.len;
     std.debug.print("{s}: {d} analyzed nodes, {d} interpreter/native comparisons (PASS)\n", .{ name, snapshot.nodes.len, cases.len });
@@ -91,21 +105,33 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const args = try init.minimal.args.toSlice(allocator);
     if (args.len != 4) return error.ExpectedModeRootScript;
+    const memory_linear = std.mem.eql(u8, args[1], "memory-linear");
+    const memory_persistent = std.mem.eql(u8, args[1], "memory-persistent");
+    if (memory_linear or memory_persistent) {
+        var diagnostic: [1024]u8 = @splat(0);
+        const status = c.zdas_frontend_memory_probe_v1(args[2].ptr, args[3].ptr, @intFromBool(memory_persistent), &diagnostic, diagnostic.len);
+        std.debug.print("memory status {d}: {s}\n", .{ status, std.mem.sliceTo(&diagnostic, 0) });
+        if (status != c.ZDAS_FRONTEND_OK) return error.MemoryOracleFailed;
+        return;
+    }
     if (llvm.LLVMInitializeNativeTarget() != 0 or llvm.LLVMInitializeNativeAsmPrinter() != 0) return error.UnsupportedHost;
     const valid = std.mem.eql(u8, args[1], "valid");
     const invalid = std.mem.eql(u8, args[1], "invalid");
     const unsupported = std.mem.eql(u8, args[1], "unsupported");
-    if (!valid and !invalid and !unsupported) return error.UnknownMode;
+    const memory_refusal = std.mem.eql(u8, args[1], "memory-refusal");
+    if (!valid and !invalid and !unsupported and !memory_refusal) return error.UnknownMode;
     const valid_names = [_][*c]const u8{ "zdas_add_u32", "zdas_affine_u32" };
     const invalid_names = [_][*c]const u8{"zdas_invalid_u32"};
     const unsupported_names = [_][*c]const u8{"zdas_unsupported_u32"};
-    const names: []const [*c]const u8 = if (valid) &valid_names else if (invalid) &invalid_names else &unsupported_names;
+    const memory_names = [_][*c]const u8{"zdas_memory_checksum"};
+    const names: []const [*c]const u8 = if (valid) &valid_names else if (invalid) &invalid_names else if (memory_refusal) &memory_names else &unsupported_names;
     var state: State = .{ .allocator = allocator };
     var diagnostic: [1024]u8 = @splat(0);
     const status = c.zdas_frontend_probe_v1(args[2].ptr, args[3].ptr, names.ptr, @intCast(names.len), consume, &state, &diagnostic, diagnostic.len);
     std.debug.print("frontend status {d}: {s}\n", .{ status, std.mem.sliceTo(&diagnostic, 0) });
     if (valid) {
         if (status != c.ZDAS_FRONTEND_OK or state.consumed != 2 or state.checks != 2 * c.ZDAS_FRONTEND_CASES_V1) return error.FrontendParityFailed;
+        if (options.zjit_enabled and state.zjit_checks != 2 * c.ZDAS_FRONTEND_CASES_V1) return error.ZjitParityFailed;
     } else {
         const expected = if (invalid) c.ZDAS_FRONTEND_COMPILE_FAILED else c.ZDAS_FRONTEND_EXPORT_REFUSED;
         if (status != expected or state.consumed != 0) return error.FrontendRefusalFailed;

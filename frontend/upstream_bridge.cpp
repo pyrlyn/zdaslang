@@ -13,6 +13,7 @@
 namespace {
 
 using namespace das;
+std::atomic<bool> invoked{false};
 
 void diagnostic(char *out, size_t cap, const char *text) {
     if (out && cap) std::snprintf(out, cap, "%s", text ? text : "unknown error");
@@ -189,6 +190,60 @@ int compile_and_probe(const char *script, const char *const *names, uint32_t cou
     return ZDAS_FRONTEND_OK;
 }
 
+int memory_probe(const char *script, bool persistent, char *diag, size_t cap) {
+    TextWriter logs;
+    ModuleGroup modules;
+    auto access = make_smart<FsFileAccess>();
+    CodeOfPolicies policies;
+    policies.persistent_heap = persistent;
+    const auto program = compileDaScript(script, access, logs, modules, policies);
+    if (!program || program->failed()) {
+        if (program && !program->errors.empty()) diagnostic(diag, cap, program->errors[0].what.c_str());
+        else diagnostic(diag, cap, "upstream memory compilation failed");
+        return ZDAS_FRONTEND_COMPILE_FAILED;
+    }
+    Context ctx(program->getContextStackSize());
+    if (!simulateProgram(program, ctx, logs) || !ctx.heap || ctx.persistent != persistent) {
+        diagnostic(diag, cap, "stock heap policy/simulation unavailable");
+        return ZDAS_FRONTEND_INTERPRETER_FAILED;
+    }
+    bool unique = false;
+    auto fn = ctx.findFunction("zdas_memory_checksum", unique);
+    const auto before_alloc = ctx.heap->getTotalAllocations();
+    const auto before_free = ctx.heap->getTotalFrees();
+    const auto before_bytes = ctx.heap->getTotalBytesAllocated();
+    const auto before_deleted = ctx.heap->getTotalBytesDeleted();
+    const auto before_live = ctx.heap->bytesAllocated();
+    Exported oracle;
+    if (!unique || !oracle.oracle(ctx, modules, fn)) {
+        diagnostic(diag, cap, oracle.reason ? oracle.reason : "memory oracle unavailable");
+        return ZDAS_FRONTEND_INTERPRETER_FAILED;
+    }
+    for (const auto &sample : oracle.cases) {
+        if (sample.result != uint32_t(sample.a + sample.b + sample.b + 1U)) {
+            diagnostic(diag, cap, "stock memory alias/lifetime checksum mismatch");
+            return ZDAS_FRONTEND_INTERPRETER_FAILED;
+        }
+    }
+    const auto allocs = ctx.heap->getTotalAllocations() - before_alloc;
+    const auto frees = ctx.heap->getTotalFrees() - before_free;
+    const auto bytes = ctx.heap->getTotalBytesAllocated() - before_bytes;
+    const auto deleted = ctx.heap->getTotalBytesDeleted() - before_deleted;
+    const auto after_live = ctx.heap->bytesAllocated();
+    if (diag && cap) std::snprintf(diag, cap,
+        "stock %s heap: %u checks, allocations=%llu frees=%llu requested=%llu deleted=%llu live_before=%llu live_after=%llu",
+        persistent ? "persistent" : "linear", unsigned(oracle.cases.size()),
+        (unsigned long long)allocs, (unsigned long long)frees, (unsigned long long)bytes,
+        (unsigned long long)deleted, (unsigned long long)before_live, (unsigned long long)after_live);
+    // Explicit delete plus inscope cleanup must actually exercise allocation
+    // and release on this forced-heap fixture. Reserved allocator capacity may
+    // differ by policy; requested/free counters, not capacity, are the gate.
+    if (allocs != 2 * oracle.cases.size() || frees != allocs || bytes == 0 || bytes != deleted) {
+        return ZDAS_FRONTEND_INTERPRETER_FAILED;
+    }
+    return ZDAS_FRONTEND_OK;
+}
+
 struct Shutdown {
     ~Shutdown() { Module::Shutdown(); }
 };
@@ -203,7 +258,6 @@ struct Shutdown {
 extern "C" ZDAS_EXPORT int zdas_frontend_probe_v1(const char *root, const char *script,
         const char *const *names, uint32_t count, zdas_frontend_consumer_v1 consume,
         void *user, char *diag, size_t cap) {
-    static std::atomic<bool> invoked{false};
     if (!root || !*root || !script || !*script || !names || count == 0 ||
             count > ZDAS_MAX_PARAMS_V1 || !consume) {
         diagnostic(diag, cap, "invalid probe arguments");
@@ -228,6 +282,27 @@ extern "C" ZDAS_EXPORT int zdas_frontend_probe_v1(const char *root, const char *
         return ZDAS_FRONTEND_HOST_ERROR;
     } catch (...) {
         diagnostic(diag, cap, "unexpected C++ host error");
+        return ZDAS_FRONTEND_HOST_ERROR;
+    }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_memory_probe_v1(const char *root, const char *script,
+        uint32_t persistent, char *diag, size_t cap) {
+    if (!root || !*root || !script || !*script || persistent > 1 || invoked.exchange(true)) {
+        diagnostic(diag, cap, "invalid/duplicate memory probe invocation");
+        return ZDAS_FRONTEND_BAD_ARGUMENT;
+    }
+    try {
+        setDasRoot(root);
+        register_builtin_modules();
+        Module::Initialize();
+        Shutdown cleanup;
+        return memory_probe(script, persistent != 0, diag, cap);
+    } catch (const std::exception &error) {
+        diagnostic(diag, cap, error.what());
+        return ZDAS_FRONTEND_HOST_ERROR;
+    } catch (...) {
+        diagnostic(diag, cap, "unexpected C++ memory host error");
         return ZDAS_FRONTEND_HOST_ERROR;
     }
 }

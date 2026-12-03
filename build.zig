@@ -3,6 +3,25 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const want_zjit = b.option(bool, "zjit-provider", "Build the optional strict native ZJIT provider") orelse false;
+    const provider_options = b.addOptions();
+    provider_options.addOption(bool, "zjit_enabled", want_zjit);
+    const zjit_module: ?*std.Build.Module = if (want_zjit) blk: {
+        if (target.result.cpu.arch != b.graph.host.result.cpu.arch or target.result.os.tag != b.graph.host.result.os.tag) @panic("ZJIT provider probe is host-only");
+        const targets = switch (target.result.cpu.arch) {
+            .aarch64 => "aarch64",
+            .x86_64 => "x86_64",
+            else => @panic("ZJIT provider needs AArch64 or x86-64 host"),
+        };
+        const dep = b.lazyDependency("zjit", .{
+            .target = target,
+            .optimize = optimize,
+            .targets = @as([]const u8, targets),
+            .bc2jit = false,
+            .validate = true,
+        }) orelse return;
+        break :blk dep.module("pyrlyn_jit");
+    } else null;
     const llvm_config = b.option([]const u8, "llvm-config", "Installed LLVM 22 llvm-config path") orelse "llvm-config";
     const version = trim(b.run(&.{ llvm_config, "--version" }));
     if (!std.mem.startsWith(u8, version, "22.")) @panic("LLVM 22 development package required");
@@ -47,6 +66,8 @@ pub fn build(b: *std.Build) void {
         });
         frontend_probe.root_module.addImport("llvm_c", bindings.createModule());
         frontend_probe.root_module.addImport("bridge_c", bridge_c.createModule());
+        frontend_probe.root_module.addOptions("provider_options", provider_options);
+        if (zjit_module) |native| frontend_probe.root_module.addImport("pyrlyn_jit", native);
         frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
         frontend_probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
         frontend_probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
@@ -54,6 +75,24 @@ pub fn build(b: *std.Build) void {
         frontend_probe.root_module.addRPath(.{ .cwd_relative = frontend_dir });
         frontend_probe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
         b.installArtifact(frontend_probe);
+    }
+
+    if (zjit_module) |native| {
+        const zjit_probe = b.addExecutable(.{
+            .name = "zdaslang-zjit-probe",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/zjit_probe.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            }),
+        });
+        zjit_probe.root_module.addImport("bridge_c", bridge_c.createModule());
+        zjit_probe.root_module.addImport("pyrlyn_jit", native);
+        zjit_probe.root_module.addCSourceFile(.{ .file = b.path("src/bridge_fixture.c"), .flags = &.{"-std=c11"} });
+        b.installArtifact(zjit_probe);
+        const native_test = b.step("test-zjit-provider", "Run the strict standalone ZJIT provider proof");
+        native_test.dependOn(&b.addRunArtifact(zjit_probe).step);
     }
 
     const bridge_tests = b.addTest(.{

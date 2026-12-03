@@ -4,7 +4,7 @@ An independent experimental compiler backend for [Daslang (formerly daScript)](h
 
 The first goal is a measurable alternative JIT backend, with shared typed lowering and LLVM code generation. Native AOT is a conditional second goal: upstream already supports both C++ AOT and direct LLVM binary/object emission, so ZDaslang must demonstrate a real advantage before committing to replacing either. Evaluate [ZJIT](https://github.com/pyrlyn/zjit) as an optional fast baseline tier and [ZGC](https://github.com/pyrlyn/zgc) as a separately gated runtime experiment, not as mandatory replacements.
 
-**Status:** first real source JIT slice verified. The pinned upstream compiler analyzes two small U32 functions; Zig consumes their typed AST snapshots and compares ORC native results with the upstream interpreter. The regular Daslang runtime dispatch wrapper is not implemented yet. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
+**Status:** first real source JIT slice verified. The pinned upstream compiler analyzes two small U32 functions; Zig consumes their typed AST snapshots and compares ORC native results with the upstream interpreter. The optional strict [ZJIT provider](docs/ZJIT_PROVIDER.md) also passes the same 104 stock-interpreter comparisons without native fallback. The regular Daslang runtime dispatch wrapper is not implemented yet. [T01](plan/T01/task.md) specifies the stages, evidence and parity gates. [Architecture and baseline](docs/ARCHITECTURE.md) records the pinned upstream interfaces and how to compare all existing execution modes.
 
 ## Toolchain probe
 
@@ -25,6 +25,8 @@ scripts/frontend_probe.sh /isolated/pinned/upstream /path/to/llvm-config /new/ou
 ```
 
 This uses stock parser/inference/interpreter (not upstream LLVM), a small C++ adapter, and the Zig LLVM consumer. It is a functional probe, not an optimized baseline or generalized embedding API. No real-source AOT or performance advantage is claimed.
+
+Enable the pinned optional ZJIT comparator with `ZDAS_ZJIT_PROVIDER=true scripts/frontend_probe.sh ...`. It uses the same validated typed records and checks its result against the interpreter; a native failure cannot hide behind LLVM. Default remains LLVM-only. The [ZGC contract](docs/ZGC_CONTRACT.md) records actual stock linear/persistent heap lifetime tests; ZGC is not linked and the upstream runtime allocators remain unchanged.
 
 ## Attribution
 
