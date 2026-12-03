@@ -14,6 +14,11 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     bindings.addSystemIncludePath(.{ .cwd_relative = include_dir });
+    const bridge_c = b.addTranslateC(.{
+        .root_source_file = b.path("src/bridge_fixture.h"),
+        .target = target,
+        .optimize = optimize,
+    });
     const probe = b.addExecutable(.{
         .name = "zdaslang-probe",
         .root_module = b.createModule(.{
@@ -24,10 +29,24 @@ pub fn build(b: *std.Build) void {
         }),
     });
     probe.root_module.addImport("llvm_c", bindings.createModule());
+    probe.root_module.addImport("bridge_c", bridge_c.createModule());
+    probe.root_module.addCSourceFile(.{ .file = b.path("src/bridge_fixture.c"), .flags = &.{"-std=c11"} });
     probe.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
     probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
     probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
     b.installArtifact(probe);
+    const bridge_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bridge.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    bridge_tests.root_module.addImport("bridge_c", bridge_c.createModule());
+    bridge_tests.root_module.addCSourceFile(.{ .file = b.path("src/bridge_fixture.c"), .flags = &.{"-std=c11"} });
+    const test_step = b.step("test", "Run the bridge validation tests");
+    test_step.dependOn(&b.addRunArtifact(bridge_tests).step);
 }
 
 fn trim(s: []const u8) []const u8 {

@@ -18,6 +18,7 @@ zig version
 "$llvm_config" --version
 export ZIG_LOCAL_CACHE_DIR="$out/zig-cache"
 export ZIG_GLOBAL_CACHE_DIR="$out/zig-global-cache"
+zig build test -j1 -Dllvm-config="$llvm_config"
 zig build -j1 -Dllvm-config="$llvm_config" --prefix "$out/install"
 "$out/install/bin/zdaslang-probe" "$out/probe.o"
 zig cc "$out/probe.o" src/probe_host.c -o "$out/probe-host"

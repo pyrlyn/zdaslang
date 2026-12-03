@@ -1,30 +1,30 @@
-//! Host toolchain proof only: no Daslang semantics or frontend imported.
+//! Host toolchain and synthetic C ABI record proof: no upstream frontend imported.
 const std = @import("std");
 const llvm = @import("llvm_c");
+const bridge_c = @import("bridge_c");
+const bridge = @import("bridge.zig");
+const lowering = @import("lowering.zig");
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len != 2) return error.ExpectedObjectPath;
     if (llvm.LLVMInitializeNativeTarget() != 0 or llvm.LLVMInitializeNativeAsmPrinter() != 0) return error.UnsupportedHost;
-    try runJit();
-    try emitObject(try arena.dupeSentinel(u8, args[1], 0));
+    try runJit(arena);
+    try emitObject(arena, try arena.dupeSentinel(u8, args[1], 0));
 }
 
-fn newModule(ctx: llvm.LLVMContextRef, triple: [*c]const u8, layout: [*c]const u8) !llvm.LLVMModuleRef {
+fn newModule(allocator: std.mem.Allocator, ctx: llvm.LLVMContextRef, triple: [*c]const u8, layout: [*c]const u8) !llvm.LLVMModuleRef {
     const mod = llvm.LLVMModuleCreateWithNameInContext("zdaslang_toolchain_probe", ctx);
     errdefer llvm.LLVMDisposeModule(mod);
     llvm.LLVMSetTarget(mod, triple);
     llvm.LLVMSetDataLayout(mod, layout);
-    const int_type = llvm.LLVMInt32TypeInContext(ctx);
-    var params = [_]llvm.LLVMTypeRef{ int_type, int_type };
-    const fn_ty = llvm.LLVMFunctionType(int_type, &params, params.len, 0);
-    const fun = llvm.LLVMAddFunction(mod, "zdas_add_u32", fn_ty);
-    const builder = llvm.LLVMCreateBuilderInContext(ctx);
-    defer llvm.LLVMDisposeBuilder(builder);
-    llvm.LLVMPositionBuilderAtEnd(builder, llvm.LLVMAppendBasicBlockInContext(ctx, fun, "entry"));
-    const sum = llvm.LLVMBuildAdd(builder, llvm.LLVMGetParam(fun, 0), llvm.LLVMGetParam(fun, 1), "sum");
-    _ = llvm.LLVMBuildRet(builder, sum);
+    var add = try bridge.fixture(allocator, bridge_c.ZDAS_FIXTURE_ADD);
+    defer add.deinit(allocator);
+    try lowering.addFunction(allocator, ctx, mod, "zdas_add_u32", &add);
+    var affine = try bridge.fixture(allocator, bridge_c.ZDAS_FIXTURE_AFFINE);
+    defer affine.deinit(allocator);
+    try lowering.addFunction(allocator, ctx, mod, "zdas_affine_u32", &affine);
     var message: [*c]u8 = null;
     defer if (message != null) llvm.LLVMDisposeMessage(message);
     if (llvm.LLVMVerifyModule(mod, llvm.LLVMReturnStatusAction, &message) != 0) {
@@ -42,7 +42,7 @@ fn reportOrc(err: llvm.LLVMErrorRef) bool {
     return false;
 }
 
-fn runJit() !void {
+fn runJit(allocator: std.mem.Allocator) !void {
     var jit: llvm.LLVMOrcLLJITRef = null;
     if (!reportOrc(llvm.LLVMOrcCreateLLJIT(&jit, null))) return error.JitCreate;
     var dispose_needed = true;
@@ -50,7 +50,7 @@ fn runJit() !void {
         _ = reportOrc(llvm.LLVMOrcDisposeLLJIT(jit));
     };
     const ctx = llvm.LLVMContextCreate();
-    const mod = newModule(ctx, llvm.LLVMOrcLLJITGetTripleString(jit), llvm.LLVMOrcLLJITGetDataLayoutStr(jit)) catch |err| {
+    const mod = newModule(allocator, ctx, llvm.LLVMOrcLLJITGetTripleString(jit), llvm.LLVMOrcLLJITGetDataLayoutStr(jit)) catch |err| {
         llvm.LLVMContextDispose(ctx);
         return err;
     };
@@ -65,12 +65,24 @@ fn runJit() !void {
     if (addr == 0) return error.JitLookup;
     const add: *const fn (u32, u32) callconv(.c) u32 = @ptrFromInt(@as(usize, @intCast(addr)));
     if (add(40, 2) != 42 or add(0xffffffff, 1) != 0 or add(7, 13) != 20) return error.JitResultMismatch;
+    var affine_addr: llvm.LLVMOrcExecutorAddress = 0;
+    if (!reportOrc(llvm.LLVMOrcLLJITLookup(jit, &affine_addr, "zdas_affine_u32"))) return error.JitLookup;
+    if (affine_addr == 0) return error.JitLookup;
+    const affine: *const fn (u32, u32) callconv(.c) u32 = @ptrFromInt(@as(usize, @intCast(affine_addr)));
+    if (affine(40, 2) != 124 or affine(0xffffffff, 1) != 0xffffffff or affine(7, 13) != 47) return error.JitResultMismatch;
+    const edges = [_]u32{ 0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff };
+    for (edges) |a| {
+        for (edges) |b| {
+            if (add(a, b) != (a +% b)) return error.JitResultMismatch;
+            if (affine(a, b) != (((a +% b) *% 3) -% b)) return error.JitResultMismatch;
+        }
+    }
     dispose_needed = false;
     if (!reportOrc(llvm.LLVMOrcDisposeLLJIT(jit))) return error.JitDispose;
-    std.debug.print("ORC JIT: 42, 0, 20 (PASS)\n", .{});
+    std.debug.print("ORC JIT: add 42, 0, 20; affine 124, 4294967295, 47; 49 boundary pairs each (PASS)\n", .{});
 }
 
-fn emitObject(path: [:0]u8) !void {
+fn emitObject(allocator: std.mem.Allocator, path: [:0]u8) !void {
     const triple = llvm.LLVMGetDefaultTargetTriple();
     defer llvm.LLVMDisposeMessage(triple);
     var target: llvm.LLVMTargetRef = null;
@@ -89,7 +101,7 @@ fn emitObject(path: [:0]u8) !void {
     defer llvm.LLVMDisposeMessage(layout);
     const ctx = llvm.LLVMContextCreate();
     defer llvm.LLVMContextDispose(ctx);
-    const mod = try newModule(ctx, triple, layout);
+    const mod = try newModule(allocator, ctx, triple, layout);
     defer llvm.LLVMDisposeModule(mod);
     var emit_message: [*c]u8 = null;
     defer if (emit_message != null) llvm.LLVMDisposeMessage(emit_message);
