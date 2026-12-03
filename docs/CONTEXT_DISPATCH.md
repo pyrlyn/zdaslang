@@ -56,3 +56,30 @@ All 16 existing ABI tests pass; V2/V3 plain native interpreter parity, stock lin
 At this pin the existing static runtime archive contains `das_instrument_jit`, `das_remove_jit`, `das_has_jit_fastpath`; `nm -gU` on the two existing Release dynamic libraries shows these C++ helpers are **not exported**. To avoid inventing or bypassing a hidden private runtime layout, the first Context probe builds only with `ZDAS_ENABLE_CONTEXT_DISPATCH` in the pinned static functional adapter. The previously measured prebuilt Release snapshot-only adapter excludes this macro and does not depend on these helpers. The new Zig executable is opt-in `-Dcontext-dispatch=true` against the static adapter, not default for shared Release adapter. Need an approved, pinned public integration seam or equivalent proven stock built-in address resolution/ownership before shipping dynamic Release instrumentation; no upstream source change in this slice.
 
 The [earlier own-vs-stock Release benchmark](OWN_RELEASE_BENCHMARK.md) measured plain native C-callable kernels and remains labeled as such. Next: make this exact Context dispatch/ownership contract usable in a matching Release host, then measure Context-integrated throughput and setup; profile ZJIT U32 width/mask cost in a separate task after correctness. Expand ABI/effects, coverage, explicit capability negotiation and per-context/concurrent lifetime with more stock tests. No AOT superiority, ZGC integration or complete runtime claim.
+
+### Follow-up actual Release link gate (2026-12-03): blocked, no benchmark
+
+Audited the **existing** pinned stock Release artifacts after the mask/constant experiments. The Release static runtime archive `lib/liblibDaScript_runtime.a` (~34 MiB) contains exported/global static definitions of all four required functions:
+
+```text
+das::das_remove_jit(das::Func)
+das::das_instrument_jit(void*, das::Func, das::LineInfo const&, das::Context&)
+das::das_has_jit_fastpath(das::Func)
+das::SimFunction::getLineInfo() const
+```
+
+However the static compiler core `lib/liblibDaScript.a` **was not built** in this isolated Release checkout; Ninja declares the target but the artifact is absent. The runtime archive alone lacks the compiler frontend functions (`compileDaScript`, `simulateProgram`). Existing static compiler/runtime artifacts in the other isolated checkout were built Debug/-O0 and cannot be reused for a matched Release Context timing. The actual Release shared compiler `liblibDaScriptDyn.dylib` exports compileDaScript/simulateProgram and depends on `liblibDaScriptDyn_runtime.dylib`; neither dylib exports the four Context helpers. Mixing the static runtime archive with the shared core would bring duplicate runtime state/ABI identity into the same process, which is unverified and not an acceptable shortcut for this lifetime proof.
+
+Confirmed with the actual thin Release adapter, forcing only `ZDAS_ENABLE_CONTEXT_DISPATCH=1` in a new isolated CMake build directory and linking the existing shared pair. One adapter C++ translation unit compiled successfully at Release -O3; linker exited 1 on arm64 with **all four undefined symbols** above. No upstream source or library rebuild, no additional flags to suppress undefined symbols, no private hidden-symbol lookup, no mixed static/dynamic runtime linking. Reproduce the deliberately expected-failing link against already-built pinned stock artifacts:
+
+```sh
+cmake -S frontend/prebuilt_release -B /isolated/negative-release-context -G Ninja \
+  -DZDAS_UPSTREAM_DIR=/existing/pinned-stock-release-root \
+  -DZDAS_RELEASE_BUILD_DIR=/existing/stock-release-cmake \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS=-DZDAS_ENABLE_CONTEXT_DISPATCH=1
+cmake --build /isolated/negative-release-context --target zdaslang_frontend --parallel 1
+# Expected at this pin/artifact state: linker undefined-symbol failure, not a runnable probe.
+```
+
+**Release Context performance benchmark remains pending.** This is an artifact/symbol availability blocker, not a correctness failure in the previously verified Debug Context installation or the successful standalone Release native loops. Next requires a complete compatible static Release compiler + runtime build (separately authorized bounded build) or an audited public integration ABI for instrumentation and source-line metadata; then actual installation/restoration, exact stock marker/checksum verification, and fresh matched runtime timing with identical call rail and distinct frontend/emitter/provider/setup scopes. No inferred Context-level performance or AOT superiority.
