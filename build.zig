@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
             .name = "zdaslang-zgc-managed-probe",
             .root_module = b.createModule(.{ .root_source_file = b.path("src/zgc_probe.zig"), .target = target, .optimize = optimize, .link_libc = true }),
         });
-        probe.root_module.addImport("kxgc", dep.module("kxgc"));
+        probe.root_module.addImport("zgc", dep.module("zgc"));
         probe.root_module.addIncludePath(dep.path("."));
         probe.root_module.addCSourceFile(.{ .file = b.path("src/zgc_runtime_hooks.c"), .flags = &.{ "-std=c11", "-DRT_LEAKCHECK=1" } });
         probe.root_module.linkLibrary(dep.artifact("gc-rc"));
@@ -81,7 +81,7 @@ pub fn build(b: *std.Build) void {
             .root_module = b.createModule(.{ .root_source_file = b.path("src/managed_executor_probe.zig"), .target = target, .optimize = optimize, .link_libc = true }),
         });
         exe.root_module.addImport("bridge_c", bridge_c.createModule());
-        exe.root_module.addImport("kxgc", dep.module("kxgc"));
+        exe.root_module.addImport("zgc", dep.module("zgc"));
         exe.root_module.addIncludePath(dep.path("."));
         exe.root_module.addCSourceFile(.{ .file = b.path("src/zgc_runtime_hooks.c"), .flags = &.{ "-std=c11", "-DRT_LEAKCHECK=1" } });
         exe.root_module.linkLibrary(dep.artifact("gc-rc"));
