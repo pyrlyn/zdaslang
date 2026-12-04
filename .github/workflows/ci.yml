@@ -1,0 +1,66 @@
+name: Experimental backend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, pickme/bootstrap]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zdaslang-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-arm64-release:
+    name: Apple ARM64 Release source / native parity
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: '2026.11.14'
+      - name: Verify host and install LLVM 22.1.8 shared development package
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(zig version)" = 0.17.1
+          brew list --versions llvm@22 || brew install --force-bottle llvm@22
+          llvm_config="$(brew --prefix llvm@22)/bin/llvm-config"
+          test "$("$llvm_config" --version)" = 22.1.8
+          echo "LLVM_CONFIG=$llvm_config" >> "$GITHUB_ENV"
+          sw_vers
+          clang --version
+          cmake --version
+          ninja --version
+          python3 --version
+          df -h "$RUNNER_TEMP"
+      - name: Fetch exact upstream frontend in disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=354993026c249ba1c13dd4393b54e34681777951
+          root="$RUNNER_TEMP/zdas-upstream"
+          git init "$root"
+          git -C "$root" fetch --depth=1 --no-tags https://github.com/GaijinEntertainment/daScript.git "$pin"
+          git -C "$root" switch --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = "$pin"
+          echo "PINNED_ROOT=$root" >> "$GITHUB_ENV"
+      - name: Synthetic and actual Release source / Context / managed / AOT checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci_release.sh "$PINNED_ROOT" "$LLVM_CONFIG" "$RUNNER_TEMP/zdas-proof"
+      - name: Benchmark parser and validator unit tests (no timing assertions)
+        run: python3 -m unittest discover -s benchmarks -p 'test_*.py'

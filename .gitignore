@@ -1,0 +1,7 @@
+.zig-cache/
+zig-out/
+.probe-*/
+
+zig-pkg/
+
+.probe-*.log
