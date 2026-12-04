@@ -44,6 +44,7 @@ pub fn build(b: *std.Build) void {
         zgc_step.dependOn(&run.step);
     } else zgc_step.dependOn(&b.addFail("test-zgc-managed requires -Dzgc-managed-probe=true").step);
     const llvm_config = b.option([]const u8, "llvm-config", "Installed LLVM 22 llvm-config path") orelse "llvm-config";
+    const llvm_library_name = b.option([]const u8, "llvm-library-name", "Shared LLVM C library name as reported by llvm-config (default LLVM-22)") orelse "LLVM-22";
     const version = trim(b.run(&.{ llvm_config, "--version" }));
     if (!std.mem.startsWith(u8, version, "22.")) @panic("LLVM 22 development package required");
     const include_dir = trim(b.run(&.{ llvm_config, "--includedir" }));
@@ -107,7 +108,7 @@ pub fn build(b: *std.Build) void {
     probe.root_module.addCSourceFile(.{ .file = b.path("src/bridge_fixture.c"), .flags = &.{"-std=c11"} });
     probe.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
     probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
-    probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+    probe.root_module.linkSystemLibrary(llvm_library_name, .{ .use_pkg_config = .no });
     b.installArtifact(probe);
     if (frontend_dir_option) |frontend_dir| {
         const want_dispatch = b.option(bool, "context-dispatch", "Build static pinned Context instrumentation probe") orelse false;
@@ -142,7 +143,7 @@ pub fn build(b: *std.Build) void {
             if (zjit_module) |native| frontend_probe.root_module.addImport("pyrlyn_jit", native);
             frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
             frontend_probe.root_module.addRPath(.{ .cwd_relative = lib_dir });
-            frontend_probe.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+            frontend_probe.root_module.linkSystemLibrary(llvm_library_name, .{ .use_pkg_config = .no });
             frontend_probe.root_module.addLibraryPath(.{ .cwd_relative = frontend_dir });
             frontend_probe.root_module.addRPath(.{ .cwd_relative = frontend_dir });
             frontend_probe.root_module.linkSystemLibrary("zdaslang_frontend", .{ .use_pkg_config = .no });
@@ -174,7 +175,7 @@ pub fn build(b: *std.Build) void {
                 host.root_module.addImport("llvm_c", bindings.createModule());
                 host.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
                 host.root_module.addRPath(.{ .cwd_relative = lib_dir });
-                host.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+                host.root_module.linkSystemLibrary(llvm_library_name, .{ .use_pkg_config = .no });
             } else host.root_module.addImport("pyrlyn_jit", zjit_module.?);
             bench_step.dependOn(&b.addInstallArtifact(host, .{}).step);
         }
@@ -202,7 +203,7 @@ pub fn build(b: *std.Build) void {
                 host.root_module.addImport("llvm_c", bindings.createModule());
                 host.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
                 host.root_module.addRPath(.{ .cwd_relative = lib_dir });
-                host.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+                host.root_module.linkSystemLibrary(llvm_library_name, .{ .use_pkg_config = .no });
             } else host.root_module.addImport("pyrlyn_jit", zjit_module.?);
             ctx_bench_step.dependOn(&b.addInstallArtifact(host, .{}).step);
         }
@@ -217,7 +218,7 @@ pub fn build(b: *std.Build) void {
         fp.root_module.addImport("pyrlyn_jit", native);
         fp.root_module.addLibraryPath(.{ .cwd_relative = lib_dir });
         fp.root_module.addRPath(.{ .cwd_relative = lib_dir });
-        fp.root_module.linkSystemLibrary("LLVM-22", .{ .use_pkg_config = .no });
+        fp.root_module.linkSystemLibrary(llvm_library_name, .{ .use_pkg_config = .no });
         b.step("float-provider-probe", "Build isolated F32 provider feasibility probe").dependOn(&b.addInstallArtifact(fp, .{}).step);
     }
 
