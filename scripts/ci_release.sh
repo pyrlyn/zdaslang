@@ -109,7 +109,8 @@ python3 scripts/float_context_probe.py "$bin/zdaslang" "$upstream" fixtures/floa
 python3 scripts/double_context_probe.py "$bin/zdaslang" "$upstream" fixtures/double_semantics.das fixtures/double_refused.das "$out/stock-f64.log" fixtures/fp_rollback.das
 echo 'PASS: actual source differential and Context restore/refusal gates, including exact F32/F64 bits'
 # The ordinary runner was built with no managed option, and must remain isolated.
-if otool -L "$bin/zdaslang" | grep -E 'zdas-managed-fault|libgc-rc'; then
+otool -L "$bin/zdaslang" > "$out/runner-linkage.log"
+if grep -E 'zdas-managed-fault|libgc-rc' "$out/runner-linkage.log"; then
     echo 'unexpected managed dependency in ordinary runner' >&2; exit 1
 fi
 zig build-lib src/managed_verify_probe.zig -dynamic -lc -femit-bin="$out/libzdas_managed_verify.dylib"

@@ -3,7 +3,18 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // A fresh lazy dependency causes the configurer to return and run again.
+    // Register every CLI option before either lazyDependency, including those
+    // used only by optional later targets, so that the first pass accepts them.
     const want_zjit = b.option(bool, "zjit-provider", "Build the optional strict native ZJIT provider") orelse false;
+    const want_zgc = b.option(bool, "zgc-managed-probe", "Opt-in ZGC managed POD, never stock heap replacement") orelse false;
+    const frontend_dir_option = b.option([]const u8, "frontend-library-dir", "Optional pinned upstream C++ adapter directory");
+    const want_dispatch = b.option(bool, "context-dispatch", "Build static pinned Context instrumentation probe") orelse false;
+    const benchmark_adapter = b.option([]const u8, "benchmark-adapter-dir", "Prebuilt Release frontend adapter directory");
+    const context_benchmark_adapter = b.option([]const u8, "context-benchmark-adapter-dir", "Complete static Release Context adapter library directory");
+    const llvm_config = b.option([]const u8, "llvm-config", "Installed LLVM 22 llvm-config path") orelse "llvm-config";
+    const llvm_library_name = b.option([]const u8, "llvm-library-name", "Shared LLVM C library name as reported by llvm-config (default LLVM-22)") orelse "LLVM-22";
+    if (want_dispatch and frontend_dir_option == null) @panic("context-dispatch requires -Dfrontend-library-dir");
     const provider_options = b.addOptions();
     provider_options.addOption(bool, "zjit_enabled", want_zjit);
     const zjit_module: ?*std.Build.Module = if (want_zjit) blk: {
@@ -25,9 +36,8 @@ pub fn build(b: *std.Build) void {
     const zgc_step = b.step("test-zgc-managed", "Run isolated pinned ZGC RC managed-POD lifetime proof");
     const executor_step = b.step("test-zgc-executor", "Run isolated V5 verified executor and real controlled allocator refusal");
     const executor_build = b.step("managed-executor-probe", "Build dedicated opt-in V5 managed source probe");
-    const frontend_dir_option = b.option([]const u8, "frontend-library-dir", "Optional pinned upstream C++ adapter directory");
     var executor_dep: ?*std.Build.Dependency = null;
-    if (b.option(bool, "zgc-managed-probe", "Opt-in ZGC managed POD, never stock heap replacement") orelse false) {
+    if (want_zgc) {
         if (target.result.ptrBitWidth() != 64 or target.result.cpu.arch != b.graph.host.result.cpu.arch or target.result.os.tag != b.graph.host.result.os.tag) @panic("managed ZGC proof is 64-bit host-only");
         const dep = b.lazyDependency("zgc", .{ .target = target, .optimize = optimize, .gc = @as([]const u8, "rc"), .leakcheck = true, .pool = false, .@"plain-malloc" = false }) orelse return;
         executor_dep = dep;
@@ -43,8 +53,6 @@ pub fn build(b: *std.Build) void {
         run.has_side_effects = true;
         zgc_step.dependOn(&run.step);
     } else zgc_step.dependOn(&b.addFail("test-zgc-managed requires -Dzgc-managed-probe=true").step);
-    const llvm_config = b.option([]const u8, "llvm-config", "Installed LLVM 22 llvm-config path") orelse "llvm-config";
-    const llvm_library_name = b.option([]const u8, "llvm-library-name", "Shared LLVM C library name as reported by llvm-config (default LLVM-22)") orelse "LLVM-22";
     const version = trim(b.run(&.{ llvm_config, "--version" }));
     if (!std.mem.startsWith(u8, version, "22.")) @panic("LLVM 22 development package required");
     const include_dir = trim(b.run(&.{ llvm_config, "--includedir" }));
@@ -111,7 +119,6 @@ pub fn build(b: *std.Build) void {
     probe.root_module.linkSystemLibrary(llvm_library_name, .{ .use_pkg_config = .no });
     b.installArtifact(probe);
     if (frontend_dir_option) |frontend_dir| {
-        const want_dispatch = b.option(bool, "context-dispatch", "Build static pinned Context instrumentation probe") orelse false;
         for ([_]struct { name: []const u8, path: []const u8 }{
             .{ .name = "zdaslang-frontend-probe", .path = "src/frontend_probe.zig" },
             .{ .name = "zdaslang-loop-probe", .path = "src/loop_probe.zig" },
@@ -156,7 +163,7 @@ pub fn build(b: *std.Build) void {
     }
 
     const bench_step = b.step("benchmark-providers", "Build only the Release loop benchmark hosts");
-    if (b.option([]const u8, "benchmark-adapter-dir", "Prebuilt Release frontend adapter directory")) |adapter_dir| {
+    if (benchmark_adapter) |adapter_dir| {
         if (optimize != .fast) @panic("benchmark hosts require -Doptimize=fast");
         for ([_]bool{ true, false }) |use_llvm| {
             if (!use_llvm and zjit_module == null) continue;
@@ -184,7 +191,7 @@ pub fn build(b: *std.Build) void {
     }
 
     const ctx_bench_step = b.step("benchmark-context", "Build matching Release Context-installed benchmark hosts");
-    if (b.option([]const u8, "context-benchmark-adapter-dir", "Complete static Release Context adapter library directory")) |adapter_dir| {
+    if (context_benchmark_adapter) |adapter_dir| {
         if (optimize != .fast) @panic("Context benchmark hosts require -Doptimize=fast");
         for ([_]bool{ true, false }) |use_llvm| {
             if (!use_llvm and zjit_module == null) continue;
