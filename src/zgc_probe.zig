@@ -4,7 +4,7 @@
 //! convention. All externally retained ownership is represented by distinct
 //! checked tokens, never a raw KX object pointer.
 const std = @import("std");
-const kx = @import("kxgc");
+const kx = @import("zgc");
 
 extern fn rt_gc_collect() void;
 extern fn rt_gc_name() [*:0]const u8;

@@ -1,17 +1,17 @@
 // Narrow consumer-runtime hooks for the pinned gc-rc archive only. No Daslang
 // Runtime or stock object is linked. Actual -Dleakcheck callbacks count regions.
 #define _POSIX_C_SOURCE 200809L
-#include "kxgc.h"
+#include "zgc.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
-_Static_assert(KXGC_API_VERSION == 1, "wrong KXGC ABI");
-_Static_assert(sizeof(void *) == 8 && sizeof(KxVTab) == 40, "64-bit KX header/vtable only");
-_Static_assert(offsetof(KxVTab, rel) == 0 && offsetof(KxVTab, trav) == 8 &&
-    offsetof(KxVTab, relo) == 16 && offsetof(KxVTab, freemem) == 24 && offsetof(KxVTab, cyclic) == 32,
+_Static_assert(ZGC_API_VERSION == 1, "wrong ZGC ABI");
+_Static_assert(sizeof(void *) == 8 && sizeof(ZgcVTab) == 40, "64-bit KX header/vtable only");
+_Static_assert(offsetof(ZgcVTab, rel) == 0 && offsetof(ZgcVTab, trav) == 8 &&
+    offsetof(ZgcVTab, relo) == 16 && offsetof(ZgcVTab, freemem) == 24 && offsetof(ZgcVTab, cyclic) == 32,
     "wrong KX vtable offsets");
 
 int rt_rel_draining = 0;

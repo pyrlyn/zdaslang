@@ -1,6 +1,6 @@
 //! Private bounded RC store, shared only by opt-in managed probes.
 const std = @import("std");
-const kx = @import("kxgc");
+const kx = @import("zgc");
 extern fn rt_rc_try_alloc(size: i64) ?*anyopaque;
 extern fn rt_free(pointer: ?*anyopaque, size: i64) void;
 pub const Counters = extern struct { allocated: i64, freed: i64, live: i64, pauses: i64 };

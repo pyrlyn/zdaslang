@@ -13,8 +13,8 @@
         },
         // Optional isolated managed-POD lifetime proof. Not a stock allocator.
         .zgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#426c62c76416a560e568f7e190f3bf2186f67da9",
-            .hash = "kxgc-0.1.0-qQGyHhbBBwDkoereWpCvjE6KjndhU6jk_ZeYuF5VaFm8",
+            .url = "git+https://github.com/pyrlyn/zgc#44ecaabc0cd7ebc1790cfe81fff5bbc8cf2abc3c",
+            .hash = "zgc-0.1.0-qQGyHpLIBwBt5zKZkkJPJyNA2NHITUSCqFT9HxCXXv9n",
             .lazy = true,
         },
     },
