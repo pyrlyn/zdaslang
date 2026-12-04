@@ -1,6 +1,6 @@
 # ZGC candidate contract: preserve the upstream memory model first
 
-**Migration candidate (unverified):** the source now follows ZGC PR #34 at exact commit `04e3ab28d0dd3ff7f1b7bfa94788b9ebe6ff96b7` (Zig resolver hash `zgc-0.1.0-qQGyHpLIBwBt5zKZkkJPJyNA2NHITUSCqFT9HxCXXv9n`). Before merge, update to the exact merged ZGC commit and rerun the isolated managed probe/executor. All measurements below remain historical, not evidence for this new pin.
+**Merged upstream pin (consumer integration not yet reverified):** the source now follows ZGC PR #34 at exact commit `44ecaabc0cd7ebc1790cfe81fff5bbc8cf2abc3c` (Zig resolver hash `zgc-0.1.0-qQGyHpLIBwBt5zKZkkJPJyNA2NHITUSCqFT9HxCXXv9n`). Before merge, rerun the isolated managed probe/executor. All measurements below remain historical, not evidence for this new pin.
 
 Previously verified optional pin [Pyrlyn ZGC `426c62c76416a560e568f7e190f3bf2186f67da9`](https://github.com/pyrlyn/zgc/tree/426c62c76416a560e568f7e190f3bf2186f67da9), Apache-2.0. It incorporates separately approved [ZGC #30](https://github.com/pyrlyn/zgc/pull/30) with opt-in fallible RC allocation. **Linked only into the standalone bridge-owned managed POD proofs**, not the normal stock interpreter/JIT/Context heap. See the [isolated V5 source executor](MANAGED_EXECUTOR_V5.md) for real analyzed-source result and controlled failure mapping; the historical first managed-store proof below predates this pin. This remains a compatibility investigation, not a silent heap replacement.
 
