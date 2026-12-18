@@ -1,3 +1,10 @@
+---
+title: "V3 ZJIT low-32 observation-only masking"
+tags:
+  - zdaslang
+  - research
+---
+
 # V3 ZJIT low-32 observation-only masking
 
 Verified 2026-12-03 on Apple M3 Max/arm64 macOS 27.0.1, Zig 0.17.1, installed LLVM 22.1.8 (disassembler only in native lane), pinned ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`, pinned Daslang `354993026c249ba1c13dd4393b54e34681777951`. No upstream changes, install or full upstream build.

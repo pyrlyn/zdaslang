@@ -1,6 +1,13 @@
+---
+title: "V3 structured range-loop handoff: verified real stock kernels"
+tags:
+  - zdaslang
+  - spec
+---
+
 # V3 structured range-loop handoff: verified real stock kernels
 
-This source implementation is deliberately scoped to the two exact real kernels in [`benchmarks/scalar_branch.das`](../benchmarks/scalar_branch.das), extending the tested [V2 conditional](BRIDGE_V2.md). **Verified 2026-12-03 on arm64 macOS 27.0.1, Zig 0.17.1, LLVM 22.1.8, unchanged upstream pin `354993026c249ba1c13dd4393b54e34681777951` and ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`.** Host load initially paused builds; once recovered, the existing Debug frontend adapter rebuilt one translation unit and relinked, followed by bounded one-job Zig tests. No full upstream/Release rebuild or timing experiment was undertaken; no performance evidence is inferred.
+This source implementation is deliberately scoped to the two exact real kernels in [`benchmarks/scalar_branch.das`](../benchmarks/scalar_branch.das), extending the tested [[BRIDGE_V2|V2 conditional]]. **Verified 2026-12-03 on arm64 macOS 27.0.1, Zig 0.17.1, LLVM 22.1.8, unchanged upstream pin `354993026c249ba1c13dd4393b54e34681777951` and ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`.** Host load initially paused builds; once recovered, the existing Debug frontend adapter rebuilt one translation unit and relinked, followed by bounded one-job Zig tests. No full upstream/Release rebuild or timing experiment was undertaken; no performance evidence is inferred.
 
 ## Actual analyzed source evidence
 
@@ -48,6 +55,6 @@ Each returns `ZDAS_FRONTEND_EXPORT_REFUSED`, no native callback. `zig build test
 
 The two stock benchmark kernels are now eligible for this narrow V3 plain C-callable JIT, but our current functional adapter is Debug and cannot be timed against the stock Release baseline. With host capacity/authorization, prefer building one small optimized adapter against the already-built pinned Release libraries rather than compiling a new SDK. Match identical source/hardware/cache/optimization policy; check every sample independently. Distinguish process startup+frontend/emitter prepare, our source export/provider setup/first callable, hot kernel work and external ABI boundary; Context-installed dispatch remains future. Measure stock cached-DLL startup separately. No comparable Release measurements have been run in this slice, no claim of native/JIT/AOT superiority. Keep AOT conditional and ZGC gated separately.
 
-Follow-on: [first matched own-vs-stock Release benchmark](OWN_RELEASE_BENCHMARK.md) measures both exact V3 loops through separate optimized own hosts and stock JIT, with independently checked samples and explicit Context/workload scope. The functional Debug verification above remains separate.
+Follow-on: [[OWN_RELEASE_BENCHMARK|first matched own-vs-stock Release benchmark]] measures both exact V3 loops through separate optimized own hosts and stock JIT, with independently checked samples and explicit Context/workload scope. The functional Debug verification above remains separate.
 
-Follow-on [V4 actual Context dispatcher](CONTEXT_DISPATCH.md) installs both exact V3 kernels into the stock interpreter and runs the original interpreted benchmark driver, with per-provider dispatch/CMRES/lifetime verification. Release Context timings still pending.
+Follow-on [[CONTEXT_DISPATCH|V4 actual Context dispatcher]] installs both exact V3 kernels into the stock interpreter and runs the original interpreted benchmark driver, with per-provider dispatch/CMRES/lifetime verification. Release Context timings still pending.

@@ -1,6 +1,13 @@
+---
+title: "F32 feasibility: strict native arithmetic and predicates"
+tags:
+  - zdaslang
+  - research
+---
+
 # F32 feasibility: strict native arithmetic and predicates
 
-Historical prerequisite (subsequently followed by [actual V7 source + Context coverage](BRIDGE_V7.md)): **provider-only** results below, not V7 source lowering or runner coverage.
+Historical prerequisite (subsequently followed by [[BRIDGE_V7|actual V7 source + Context coverage]]): **provider-only** results below, not V7 source lowering or runner coverage.
 The checked-in `float_semantics.das` is genuine Daslang source interpreted
 by the pinned Release frontend/runtime, and the two providers independently
 compile hand-authored typed IR with the same operation shapes. Neither native

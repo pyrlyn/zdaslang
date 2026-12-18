@@ -1,3 +1,10 @@
+---
+title: "V8 strict experimental F64 scalar pairs"
+tags:
+  - zdaslang
+  - spec
+---
+
 # V8 strict experimental F64 scalar pairs
 
 V8 is a distinct ABI version for F64(F64,F64) by value, reusing the

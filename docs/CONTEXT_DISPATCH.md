@@ -1,3 +1,10 @@
+---
+title: "V4 functional upstream Context-installed native dispatch"
+tags:
+  - zdaslang
+  - spec
+---
+
 # V4 functional upstream Context-installed native dispatch
 
 **Verified 2026-12-03 on arm64 macOS 27.0.1, Zig 0.17.1, LLVM 22.1.8, exact Daslang pin `354993026c249ba1c13dd4393b54e34681777951` and ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`.** One existing pinned Debug static frontend adapter translation unit and small Zig incremental builds only. This is the first *actual stock Context installation* proof, not a hot production JIT registry or Release performance measurement.
@@ -55,7 +62,7 @@ All 16 existing ABI tests pass; V2/V3 plain native interpreter parity, stock lin
 
 At this pin the existing static runtime archive contains `das_instrument_jit`, `das_remove_jit`, `das_has_jit_fastpath`; `nm -gU` on the two existing Release dynamic libraries shows these C++ helpers are **not exported**. To avoid inventing or bypassing a hidden private runtime layout, the first Context probe builds only with `ZDAS_ENABLE_CONTEXT_DISPATCH` in the pinned static functional adapter. The previously measured prebuilt Release snapshot-only adapter excludes this macro and does not depend on these helpers. The new Zig executable is opt-in `-Dcontext-dispatch=true` against the static adapter, not default for shared Release adapter. Need an approved, pinned public integration seam or equivalent proven stock built-in address resolution/ownership before shipping dynamic Release instrumentation; no upstream source change in this slice.
 
-The [earlier own-vs-stock Release benchmark](OWN_RELEASE_BENCHMARK.md) measured plain native C-callable kernels and remains labeled as such. Next: make this exact Context dispatch/ownership contract usable in a matching Release host, then measure Context-integrated throughput and setup; profile ZJIT U32 width/mask cost in a separate task after correctness. Expand ABI/effects, coverage, explicit capability negotiation and per-context/concurrent lifetime with more stock tests. No AOT superiority, ZGC integration or complete runtime claim.
+The [[OWN_RELEASE_BENCHMARK|earlier own-vs-stock Release benchmark]] measured plain native C-callable kernels and remains labeled as such. Next: make this exact Context dispatch/ownership contract usable in a matching Release host, then measure Context-integrated throughput and setup; profile ZJIT U32 width/mask cost in a separate task after correctness. Expand ABI/effects, coverage, explicit capability negotiation and per-context/concurrent lifetime with more stock tests. No AOT superiority, ZGC integration or complete runtime claim.
 
 ### Follow-up actual Release link gate (2026-12-03): blocked, no benchmark
 
@@ -84,4 +91,4 @@ cmake --build /isolated/negative-release-context --target zdaslang_frontend --pa
 
 **Release Context performance benchmark remains pending.** This is an artifact/symbol availability blocker, not a correctness failure in the previously verified Debug Context installation or the successful standalone Release native loops. Next requires a complete compatible static Release compiler + runtime build (separately authorized bounded build) or an audited public integration ABI for instrumentation and source-line metadata; then actual installation/restoration, exact stock marker/checksum verification, and fresh matched runtime timing with identical call rail and distinct frontend/emitter/provider/setup scopes. No inferred Context-level performance or AOT superiority.
 
-**Subsequent verified resolution:** the separately authorized bounded static Release core build completed and the complete matching static adapter now links. See [actual matched Release Context benchmark](CONTEXT_RELEASE_BENCHMARK.md) for exact new functional install/restore evidence, stock/own same interpreted wrapper route, cold/warm measurements and limitations. The negative dynamic link probe remains accurate for the dynamic pair; no hidden-symbol workaround was used.
+**Subsequent verified resolution:** the separately authorized bounded static Release core build completed and the complete matching static adapter now links. See [[CONTEXT_RELEASE_BENCHMARK|actual matched Release Context benchmark]] for exact new functional install/restore evidence, stock/own same interpreted wrapper route, cold/warm measurements and limitations. The negative dynamic link probe remains accurate for the dynamic pair; no hidden-symbol workaround was used.

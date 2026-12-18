@@ -1,3 +1,10 @@
+---
+title: "First actual Daslang source JIT slice"
+tags:
+  - zdaslang
+  - research
+---
+
 # First actual Daslang source JIT slice
 
 **Verified 2026-12-03 on arm64 macOS 27.0.1, AppleClang 21.0.0, CMake 3.31.12, Ninja 1.13.2, Zig 0.17.1, LLVM development library 22.1.8.** Upstream DaScript pin `354993026c249ba1c13dd4393b54e34681777951` (Daslang 0.6.6). Source was fetched as an isolated shallow checkout; `.gitmodules` is empty at the pin and generated Flex/Bison sources are tracked. No upstream tracked code was changed, no dependency installer or full SDK build ran.
@@ -42,6 +49,6 @@ The affine source's repeated argument is represented twice in its actual analyze
 
 Regression: `zig build test` 7/7, synthetic C producer ORC and emitted/linked AOT probe each pass the existing 104 wrap checks. No actual-source AOT yet; no optimized upstream CLI, full language suite, runtime wrapper integration, multi-module/interop/debug parity, or other platform test. No claim of superiority over stock JIT/AOT; comparable release baselines are still needed before deciding AOT investment. Next high-value slice is runtime-compatible native dispatch for a real function and strict/hybrid accounting, then measured upstream stock tiers.
 
-Follow-on: the [strict optional ZJIT provider](ZJIT_PROVIDER.md) also uses the identical genuine snapshots and matches all 104 stock interpreter cases; the [stock memory-lifetime oracle](ZGC_CONTRACT.md) exercises both heap policies while native providers continue to refuse unsupported effects. Core scalar/adapter evidence above remains valid.
+Follow-on: the [[ZJIT_PROVIDER|strict optional ZJIT provider]] also uses the identical genuine snapshots and matches all 104 stock interpreter cases; the [[ZGC_CONTRACT|stock memory-lifetime oracle]] exercises both heap policies while native providers continue to refuse unsupported effects. Core scalar/adapter evidence above remains valid.
 
-Follow-on: [V2 typed conditionals](BRIDGE_V2.md) adds six real branch functions, 312 additional comparisons per provider and fail-closed nested/effect gates; 12 ABI tests now pass. [Stock Release benchmark](STOCK_BENCHMARK.md) separately records upstream CLI tiers; this functional adapter is still Debug and not comparable to that benchmark.
+Follow-on: [[BRIDGE_V2|V2 typed conditionals]] adds six real branch functions, 312 additional comparisons per provider and fail-closed nested/effect gates; 12 ABI tests now pass. [[STOCK_BENCHMARK|Stock Release benchmark]] separately records upstream CLI tiers; this functional adapter is still Debug and not comparable to that benchmark.

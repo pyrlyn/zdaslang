@@ -1,3 +1,10 @@
+---
+title: "Typed scalar handoff — V1 (initial synthetic proof)"
+tags:
+  - zdaslang
+  - spec
+---
+
 # Typed scalar handoff — V1 (initial synthetic proof)
 
 `src/bridge_v1.h` is a deliberately narrow **process-local C ABI**, not a serialized file format or public long-term API. A compiled C producer supplies `zdas_function_v1` and its borrowed arrays. Zig ingests them once, validates every record and copies them to an owned immutable typed tree/DAG (`src/bridge.zig`). No frontend object pointers cross the boundary. A trusted producer must supply a valid, aligned header and readable, stable arrays for the declared lengths; this API is not an untrusted-pointer validator. No pointers are persisted, and function IDs are opaque identities, not a linker symbol or cache key.
@@ -8,7 +15,7 @@ V1 accepts only a plain by-value unsigned 32-bit result and arguments, with at m
 
 ## Mapping the actual pinned frontend (initial design)
 
-The first narrow real adapter has since been implemented and tested; see [FRONTEND_PROBE.md](FRONTEND_PROBE.md) for actual source/stock interpreter evidence and limits. The following records the original extraction requirements.
+The first narrow real adapter has since been implemented and tested; see [[FRONTEND_PROBE]] for actual source/stock interpreter evidence and limits. The following records the original extraction requirements.
 
 Research pin: [GaijinEntertainment/daScript `354993026c249ba1c13dd4393b54e34681777951`](https://github.com/GaijinEntertainment/daScript/tree/354993026c249ba1c13dd4393b54e34681777951). These C++ paths and field names were inspected at that revision, not inferred from language syntax:
 
@@ -34,4 +41,4 @@ AOT object: add 42, 0, 20; affine 124, 4294967295, 47; 49 boundary pairs each (P
 
 `zig build test` passed 7/7 focused tests: compiled C producer layout and values, independent ownership after producer mutation, version/size/reserved rejection, bounds and null arrays, unsupported types/ops, malformed graph/constant and a zero-argument constant snapshot. Zig formatting, shell syntax and diff checks passed. Test execution used the existing isolated scratch cache and a single job. No upstream checkout/build/adapter or Daslang parser/interpreter tests were run. This is a consumer/ABI proof, not source-language support, runtime integration, or an AOT performance claim.
 
-The separately versioned [V2 conditional](BRIDGE_V2.md) extends the experimental decoder/provider only at a version-aware entry. V1 contract stays unchanged.
+The separately versioned [[BRIDGE_V2|V2 conditional]] extends the experimental decoder/provider only at a version-aware entry. V1 contract stays unchanged.
