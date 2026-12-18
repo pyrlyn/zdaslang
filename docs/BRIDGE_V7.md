@@ -1,3 +1,10 @@
+---
+title: "V7 experimental F32 scalar pairs"
+tags:
+  - zdaslang
+  - spec
+---
+
 # V7 experimental F32 scalar pairs
 
 V7 reuses the bounded physical V1 header/record layouts, but only
@@ -14,7 +21,7 @@ other than stock != is exposed.
 The pinned analyzed adapter accepts exact resolved builtin identity
 ($ module, policy-based, no effects/traps, correct F32 argument/result
 declarations, exact AOT names) and reads only proved by-value argument
-identity or typed float constants. No re-parsing. V7 itself rejects F64 (subsequently supported separately in [V8](BRIDGE_V8.md)); no division,
+identity or typed float constants. No re-parsing. V7 itself rejects F64 (subsequently supported separately in [[BRIDGE_V8|V8]]); no division,
 modulo, conversion, effects, arbitrary calls, nested conditional or
 unsupported shape. All selected exports preflight before callbacks.
 Unsupported F32 shapes refuse in strict **and** hybrid runner mode.
@@ -35,7 +42,7 @@ The runner gate restricts F32 dispatch to the tested macOS/AArch64 host
 family. The tested build is pinned Release core with no fast-math flags
 and default FP environment. No portability guarantee for NaN payloads
 or altered rounding/FP exception environments; no claim of all float
-operations or arbitrary source coverage. See [F32 feasibility](FLOAT_SEMANTICS.md)
+operations or arbitrary source coverage. See [[FLOAT_SEMANTICS|F32 feasibility]]
 for the separate earlier hand-authored IR baseline.
 
 ## Verified on Apple AArch64

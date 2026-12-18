@@ -1,3 +1,10 @@
+---
+title: "Source-derived pure V3 LLVM AOT library feasibility"
+tags:
+  - zdaslang
+  - research
+---
+
 # Source-derived pure V3 LLVM AOT library feasibility
 
 **Verified 2026-12-03, Apple M3 Max arm64/macOS 27.0.1, Zig 0.17.1, LLVM 22.1.8, exact upstream Daslang `354993026c249ba1c13dd4393b54e34681777951`.** This is a narrow two-kernel comparison of library construction and pure computation, not full-language AOT or a replacement decision. No changes to stock source, ZJIT/ZGC, main or normal CLI defaults; one small existing Release LLVM benchmark host build, no upstream rebuild.

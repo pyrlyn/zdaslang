@@ -1,3 +1,10 @@
+---
+title: "Managed source gate (design only; not enabled)"
+tags:
+  - zdaslang
+  - spec
+---
+
 # Managed source gate (design only; not enabled)
 
 The current opt-in ZGC proof is a host-owned acyclic U32 POD store, not a compiler for the stock memory fixture. This gate is deliberately not implemented until the analyzed constructor/finalization and error paths can be verified. A source spelling match or successful stock checksum is insufficient. The existing memory refusal before native callbacks stays in force.
@@ -124,4 +131,4 @@ Unblock with a reviewed ZGC revision (or separately approved narrow upstream lib
 
 ## Fallible RC gate resolved separately
 
-The old allocator blocker was resolved by owner-approved ZGC [#30](https://github.com/pyrlyn/zgc/pull/30), merged as `426c62c76416a560e568f7e190f3bf2186f67da9`; its exact PR head passed the full Linux/macOS four-mode CI. The [isolated V5 managed executor](MANAGED_EXECUTOR_V5.md) now verifies and executes this exact minimal source shape, including real controlled allocation failure and cleanup before stock-side exception mapping. The original compile-only diagnostic entry is unchanged and performs no execution. Normal JIT/Context dispatch remains unchanged, and no arbitrary stock heap or pointer is imported.
+The old allocator blocker was resolved by owner-approved ZGC [#30](https://github.com/pyrlyn/zgc/pull/30), merged as `426c62c76416a560e568f7e190f3bf2186f67da9`; its exact PR head passed the full Linux/macOS four-mode CI. The [[MANAGED_EXECUTOR_V5|isolated V5 managed executor]] now verifies and executes this exact minimal source shape, including real controlled allocation failure and cleanup before stock-side exception mapping. The original compile-only diagnostic entry is unchanged and performs no execution. Normal JIT/Context dispatch remains unchanged, and no arbitrary stock heap or pointer is imported.

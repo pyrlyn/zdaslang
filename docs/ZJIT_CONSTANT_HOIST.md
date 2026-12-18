@@ -1,10 +1,17 @@
+---
+title: "V3 constant preheader reuse experiment (not enabled by default)"
+tags:
+  - zdaslang
+  - research
+---
+
 # V3 constant preheader reuse experiment (not enabled by default)
 
 Verified 2026-12-03 on arm64 Apple M3 Max/macOS 27.0.1, Zig 0.17.1, exact pinned ZJIT `db52f694477ef2dad6b95afb358b19e632087ace` and upstream Daslang `354993026c249ba1c13dd4393b54e34681777951`. No changes to either upstream or to ZGC; no full upstream builds.
 
 ## Implementation and actual machine instructions
 
-Prior [mask optimization](ZJIT_MASK_POLICY.md) removed repeated low32 masks but actual disassembly had repeated literal materialization in the loop body. Pinned [AArch64 compiler source](https://github.com/pyrlyn/zjit/blob/db52f694477ef2dad6b95afb358b19e632087ace/src/aarch64/compiler.zig) explicitly recognizes a function-wide constant when its sole definition is a const in block0 before uses there (pass0 at roughly lines1460–1507). Its emission visits blocks and emits movImm at the const definition when register uses are necessary; known operands may instead become immediate forms, and fully folded constants take no register. The register getter reads assigned register or spill slot. Moving a pure literal definition to the entry enables reuse without changing the dependency or inventing i32 operations. No additional block parameters or manual machine encoding are needed.
+Prior [[ZJIT_MASK_POLICY|mask optimization]] removed repeated low32 masks but actual disassembly had repeated literal materialization in the loop body. Pinned [AArch64 compiler source](https://github.com/pyrlyn/zjit/blob/db52f694477ef2dad6b95afb358b19e632087ace/src/aarch64/compiler.zig) explicitly recognizes a function-wide constant when its sole definition is a const in block0 before uses there (pass0 at roughly lines1460–1507). Its emission visits blocks and emits movImm at the const definition when register uses are necessary; known operands may instead become immediate forms, and fully folded constants take no register. The register getter reads assigned register or spill slot. Moving a pure literal definition to the entry enables reuse without changing the dependency or inventing i32 operations. No additional block parameters or manual machine encoding are needed.
 
 Candidate explicit policy `.observation_hoisted` in ZDaslang's V3-only provider (AArch64 only) preflights distinct U32 literals, reuses existing entry zero/one/mask, deduplicates and emits up to four additional unique preheader constants before the branch to header. Every literal is pure and the entry dominates use; branch laziness still applies to all operations, and no effects or unsupported nodes are hoisted. On more than four unique extra constants, keep observation-only local placement before emitting any extra constants (same provider, not LLVM fallback). Bounded cap is a conservative register-pressure experiment, not an optimized architecture heuristic. The default stays `.observation_only`; this experiment is not selected by normal compilation or runtime dispatch.
 
@@ -28,6 +35,6 @@ Same prior prebuilt stock Release frontend adapter and same own native-only Rele
 
 Warm medians practically unchanged (candidate ~0.4% slower both), ranges overlap across three trials. Fresh wall noisy with one 70ms candidate process; no firm regression/gain claim. Instruction reduction demonstrable, but those independent materializations may overlap execution on this CPU and the loop's dependency/branch path can dominate; no hardware counter evidence for that interpretation. Provider-ready tends upward in this small test. Native-only host remains without LLVM linkage, binary629,240 bytes, identical 68/120 code bytes. Raw report SHA-256 `f488f25db4696e0991d32cb485fd17361f4552751bcfcac5717dea533998305b`. Retain logs and code disassembly in isolated scratch, not absolute paths in repo.
 
-Reproduce as [mask policy benchmark](ZJIT_MASK_POLICY.md) but pass `--experiment hoist` to `benchmarks/zjit_mask_policy.py` with fresh output directory; it switches lanes from every-op/observation-only to observation-only/observation-hoisted. The same executable's explicit modes ensure equivalent preparation and timing scope.
+Reproduce as [[ZJIT_MASK_POLICY|mask policy benchmark]] but pass `--experiment hoist` to `benchmarks/zjit_mask_policy.py` with fresh output directory; it switches lanes from every-op/observation-only to observation-only/observation-hoisted. The same executable's explicit modes ensure equivalent preparation and timing scope.
 
 **Decision:** do not enable preheader literal reuse by default. Retain bounded opt-in diagnostic policy/fixture and measured negative result; codegen alone does not justify more complexity or a ZJIT repo patch. Current default V3 low32 observation-only optimization remains the measured gain. Future throughput work can inspect control-flow layout/edge copies or native scalar width support, but must be separately scoped and benchmarked; no broad performance or AOT claim.

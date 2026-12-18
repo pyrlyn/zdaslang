@@ -1,10 +1,17 @@
+---
+title: "First own-vs-stock Release comparison (V3 exact loop subset)"
+tags:
+  - zdaslang
+  - research
+---
+
 # First own-vs-stock Release comparison (V3 exact loop subset)
 
 **Verified 2026-12-03, Apple M3 Max, 64 GiB RAM, macOS 27.0.1, Apple clang 21.0.0, Zig 0.17.1, LLVM 22.1.8, upstream Daslang 0.6.6 at `354993026c249ba1c13dd4393b54e34681777951`, ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`.** All runs at low priority and two bounded upstream worker threads, three alternating fresh-process trials. Host one-/five-minute load about 5.6/6.6 at start and 5.0/6.4 at end; no proof of idle CPU, fixed affinity, thermal state or cold file cache. No full upstream rebuild, install, system change or cache flush.
 
 ## Reproduction and matched scope
 
-The stock [Release build](STOCK_BENCHMARK.md) already produced `bin/daslang`, `liblibDaScriptDyn` and `liblibDaScriptDyn_runtime`. The new thin C++ adapter compiles only `upstream_bridge.cpp` with `-O3` / no RTTI, matching the pinned stock ABI/profile, and links those actual prebuilt Release dylibs. It verifies the pin and stock build config; it does not download/build upstream. It exposes a separate snapshot-only prepare API, reusing the tested V3 exporter. It compiles the exact source once, validates all requested exports, calls the borrowed-record callbacks (Zig copies/validates V3), then destroys the upstream Program/Context-independent resources and shuts down Module. **No interpreter oracle runs in the timed process**; the [actual interpreter proof](BRIDGE_V3.md) is separate and the Python driver validates all native/stock output independently outside the process.
+The stock [[STOCK_BENCHMARK|Release build]] already produced `bin/daslang`, `liblibDaScriptDyn` and `liblibDaScriptDyn_runtime`. The new thin C++ adapter compiles only `upstream_bridge.cpp` with `-O3` / no RTTI, matching the pinned stock ABI/profile, and links those actual prebuilt Release dylibs. It verifies the pin and stock build config; it does not download/build upstream. It exposes a separate snapshot-only prepare API, reusing the tested V3 exporter. It compiles the exact source once, validates all requested exports, calls the borrowed-record callbacks (Zig copies/validates V3), then destroys the upstream Program/Context-independent resources and shuts down Module. **No interpreter oracle runs in the timed process**; the [[BRIDGE_V3|actual interpreter proof]] is separate and the Python driver validates all native/stock output independently outside the process.
 
 ```sh
 ROOT=/absolute/pinned/upstream-with-stock-release-libs
@@ -44,7 +51,7 @@ The independent Python oracle validates all sixteen checksum rows for every proc
 | Stock no-cache JIT `-dry-run` (prepare only) | 2723.6 | 2702.2–3001.6 |
 | Stock `-compile-only` | 44.6 | 39.5–49.2 |
 
-The observed workload process time is ~50× lower for own LLVM and ~84× lower for own ZJIT on this fixture. **Not a general compiler/JIT speedup:** stock prepares its full benchmark wrapper and emitter/CLI; own extracts two eligible kernel bodies and provides its own external driver, without stock context dispatch. No disk cache flush, stock cached DLL startup not measured here. The previous stock attribution ([baseline](STOCK_BENCHMARK.md)) found the emitter bootstrap/load dominates (~2.31 s, vs 22 ms actual four-function codegen), consistent with bypassing that bootstrap being the latency opportunity. This cannot substitute for a future same Context ABI and whole-language comparable support.
+The observed workload process time is ~50× lower for own LLVM and ~84× lower for own ZJIT on this fixture. **Not a general compiler/JIT speedup:** stock prepares its full benchmark wrapper and emitter/CLI; own extracts two eligible kernel bodies and provides its own external driver, without stock context dispatch. No disk cache flush, stock cached DLL startup not measured here. The previous stock attribution ([[STOCK_BENCHMARK|baseline]]) found the emitter bootstrap/load dominates (~2.31 s, vs 22 ms actual four-function codegen), consistent with bypassing that bootstrap being the latency opportunity. This cannot substitute for a future same Context ABI and whole-language comparable support.
 
 **Warm kernel execution (µs per call / 100,000 loop steps; medians across within-process medians):**
 
@@ -93,4 +100,4 @@ ZJIT ready includes IR generation, validation, native codegen and mapping; no in
 
 JIT latency is the first demonstrated meaningful opportunity. Keep the own LLVM path as the current warm-throughput baseline and explore ZJIT as a low-latency tier; investigate actual U32 native width/mask and register allocation costs before claiming warm gains, and install the exact upstream `Context` dispatch for representative benchmarks next. Expand effects, general CFG, coverage and compatibility with explicit strict/hybrid accounting. Measure cached stock DLL cold/warm and larger programs/ABI before generalizing. A new AOT remains conditional; this result is not an AOT comparison. ZGC remains separate and unlinked.
 
-Follow-on [V4 functional Context dispatcher](CONTEXT_DISPATCH.md) verifies the actual upstream Context installation and restoration for both providers in the static Debug adapter. It does not change this earlier Release plain-host comparison or establish same-Context Release timing; prebuilt dynamic stock instrumentation symbols remain unavailable.
+Follow-on [[CONTEXT_DISPATCH|V4 functional Context dispatcher]] verifies the actual upstream Context installation and restoration for both providers in the static Debug adapter. It does not change this earlier Release plain-host comparison or establish same-Context Release timing; prebuilt dynamic stock instrumentation symbols remain unavailable.
