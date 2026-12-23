@@ -64,3 +64,17 @@ jobs:
           scripts/ci_release.sh "$PINNED_ROOT" "$LLVM_CONFIG" "$RUNNER_TEMP/zdas-proof"
       - name: Benchmark parser and validator unit tests (no timing assertions)
         run: python3 -m unittest discover -s benchmarks -p 'test_*.py'
+
+  sonar:
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]') }}
+    needs: macos-arm64-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
