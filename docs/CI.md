@@ -24,8 +24,15 @@ The script runs (and fails if any step fails):
  controlled allocator refusal, verified source/variant tests; ordinary runner
  remains unlinked from the test interposer;
 - a pure source LLVM object and stock `-lib` linked against the same independent
- C boundary driver, compared exactly; no timing assertion or general AOT claim;
-- Python benchmark parser/validator tests only, not performance regression gates.
+ C boundary driver, compared exactly; no timing assertion or general AOT claim.
+
+Before it, the Linux job `Benchmark parser and validator unit tests` runs the Python benchmark
+parser/validator tests only, not performance regression gates. If it fails, the macOS job does not
+start.
+
+CI runs on pushes to `main` and once per pull request, when it is opened or marked ready for review.
+Drafts and later pushes start nothing; comment `/ci` or `run ci` on the pull request to run it for
+the last commit.
 
 To reproduce on an Apple AArch64 Mac where the exact Zig and LLVM versions are
 already installed, use a **fresh disposable** upstream checkout. Stock CMake
