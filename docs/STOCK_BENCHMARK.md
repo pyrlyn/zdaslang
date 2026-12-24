@@ -1,6 +1,13 @@
+---
+title: "Stock upstream baseline before choosing AOT"
+tags:
+  - zdaslang
+  - research
+---
+
 # Stock upstream baseline before choosing AOT
 
-The pinned upstream already has an interpreter, LLVM JIT with DLL/object/AST caching, uncached in-memory JIT, direct LLVM native executable/library AOT, and a C++ AOT generator. We must measure those stock paths before deciding whether to replace any AOT backend. Our current Bridge V1 compiles pure, two-argument U32 expression DAGs; [V2](BRIDGE_V2.md) supports one pure tail conditional. [V3](BRIDGE_V3.md) adds a narrowly structured loop for the exact stock benchmark kernels and mixed I32/U32 public signature; its functional Debug proof is not yet a comparable Release benchmark. Do not time a fallback, or compare raw tiny native expression bytes against a full standalone program.
+The pinned upstream already has an interpreter, LLVM JIT with DLL/object/AST caching, uncached in-memory JIT, direct LLVM native executable/library AOT, and a C++ AOT generator. We must measure those stock paths before deciding whether to replace any AOT backend. Our current Bridge V1 compiles pure, two-argument U32 expression DAGs; [[BRIDGE_V2|V2]] supports one pure tail conditional. [[BRIDGE_V3|V3]] adds a narrowly structured loop for the exact stock benchmark kernels and mixed I32/U32 public signature; its functional Debug proof is not yet a comparable Release benchmark. Do not time a fallback, or compare raw tiny native expression bytes against a full standalone program.
 
 ## Reproduce on macOS/Linux
 
@@ -110,6 +117,6 @@ Exact file bytes, constant across the three trials:
 
 `otool -L` shows the two static executables require only OS-provided `libSystem` and `libc++`; the tiny shared C library additionally requires the upstream dynamic runtime and its host needs that library. Thus the shared C library's 52 KiB is not a standalone package size. The stock LLVM and C++ executable sizes reflect different link/dead-strip and runtime setup, not just machine code quality. Stock C++ AOT already yields a compact self-contained output on this fixture. A better **new** AOT remains unproven; keep it conditional on a comparable workload, linkage and correctness contract. Prioritize JIT integration/coverage and latency, noting stock cached-DLL startup still needs separate measurement.
 
-Next: the verified [V3 structured CFG/SSA loop](BRIDGE_V3.md) passes stock interpreter parity; measure equivalent loops with a matching Release adapter and labeled host/context timing boundaries when capacity permits. Only compare equivalent supported workload plus context boundary. ZGC remains a separate explicit managed-object compatibility investigation ([contract](ZGC_CONTRACT.md)), not part of these pure scalar timing lanes. Use full upstream broad benchmarks (notably `benchmarks/core/jit_aot`) later, after support grows.
+Next: the verified [[BRIDGE_V3|V3 structured CFG/SSA loop]] passes stock interpreter parity; measure equivalent loops with a matching Release adapter and labeled host/context timing boundaries when capacity permits. Only compare equivalent supported workload plus context boundary. ZGC remains a separate explicit managed-object compatibility investigation ([[ZGC_CONTRACT|contract]]), not part of these pure scalar timing lanes. Use full upstream broad benchmarks (notably `benchmarks/core/jit_aot`) later, after support grows.
 
-Follow-on: [first own-vs-stock V3 Release comparison](OWN_RELEASE_BENCHMARK.md) now measures the exact kernels through our own LLVM and native ZJIT hosts; this separate report preserves the different external host/stock Context boundary and no AOT claim.
+Follow-on: [[OWN_RELEASE_BENCHMARK|first own-vs-stock V3 Release comparison]] now measures the exact kernels through our own LLVM and native ZJIT hosts; this separate report preserves the different external host/stock Context boundary and no AOT claim.

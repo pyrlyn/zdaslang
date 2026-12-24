@@ -1,6 +1,13 @@
+---
+title: "Actual matched Release Context-installed JIT comparison"
+tags:
+  - zdaslang
+  - research
+---
+
 # Actual matched Release Context-installed JIT comparison
 
-**Verified 2026-12-03 on Apple M3 Max arm64/macOS 27.0.1, Zig 0.17.1, installed LLVM 22.1.8, exact Daslang `354993026c249ba1c13dd4393b54e34681777951` and ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`.** This supersedes only the Release Context availability blocker in [CONTEXT_DISPATCH](CONTEXT_DISPATCH.md); previous functional Debug and external plain-host measurements remain distinct.
+**Verified 2026-12-03 on Apple M3 Max arm64/macOS 27.0.1, Zig 0.17.1, installed LLVM 22.1.8, exact Daslang `354993026c249ba1c13dd4393b54e34681777951` and ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`.** This supersedes only the Release Context availability blocker in [[CONTEXT_DISPATCH]]; previous functional Debug and external plain-host measurements remain distinct.
 
 ## Bounded static Release build and real integration
 

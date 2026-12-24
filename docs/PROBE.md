@@ -1,3 +1,10 @@
+---
+title: "P1 local toolchain check (initial commit 4107fb6)"
+tags:
+  - zdaslang
+  - research
+---
+
 # P1 local toolchain check (initial commit 4107fb6)
 
 **2026-12-03, arm64 macOS 27.0.1, Zig 0.17.1, installed LLVM development library 22.1.8.** No upstream checkout or dependency installation was required. The exact LLVM library used by the probe was `libLLVM.22.1.dylib`; upstream's pinned LLVM binding version is 22.1.5, not an identical benchmark baseline.
@@ -22,4 +29,4 @@ The first attempts caught a Zig 0.17 CLI cache option mismatch and a removed/mis
 
 Remaining: build the pinned upstream frontend and runtime and run `-jit`/`-jit-no-cache`/`-aot`/`-exe`/`-lib` baselines, then bridge one real analyzed function. No Daslang source was parsed or executed in P1, no provider integration or other OS/architecture was tested, and AOT advantage remains unproven. No meaningful size/time ranking from this tiny test is possible.
 
-The subsequent typed-record consumer and expanded boundary tests replace the fixed-body probe; see [BRIDGE_V1.md](BRIDGE_V1.md) for current evidence.
+The subsequent typed-record consumer and expanded boundary tests replace the fixed-body probe; see [[BRIDGE_V1]] for current evidence.

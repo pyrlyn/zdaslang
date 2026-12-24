@@ -1,3 +1,10 @@
+---
+title: "Experimental foundation CI"
+tags:
+  - zdaslang
+  - guide
+---
+
 # Experimental foundation CI
 
 The CI job `Apple ARM64 Release source / native parity` is intentionally scoped

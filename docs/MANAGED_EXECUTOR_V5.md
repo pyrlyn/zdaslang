@@ -1,3 +1,10 @@
+---
+title: "Isolated V5 exact-source managed POD executor"
+tags:
+  - zdaslang
+  - spec
+---
+
 # Isolated V5 exact-source managed POD executor
 
 The historical fatal-allocator blocker is resolved by owner-approved

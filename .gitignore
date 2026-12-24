@@ -5,3 +5,6 @@ zig-out/
 zig-pkg/
 
 .probe-*.log
+
+.obsidian/workspace*.json
+.obsidian/cache

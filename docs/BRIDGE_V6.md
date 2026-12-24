@@ -1,3 +1,10 @@
+---
+title: "V6 real signed I32 scalar and lazy branch JIT"
+tags:
+  - zdaslang
+  - spec
+---
+
 # V6 real signed I32 scalar and lazy branch JIT
 
 Verified 2026-12-03 on the exact pinned Daslang source `354993026c249ba1c13dd4393b54e34681777951`, existing static Release core/runtime, arm64 macOS/Zig0.17.1/LLVM22.1.8, pinned ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`. No upstream changes, no broad benchmark or AOT expansion.

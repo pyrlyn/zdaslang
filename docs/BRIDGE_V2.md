@@ -1,3 +1,10 @@
+---
+title: "Typed V2 conditional: real upstream source to LLVM and ZJIT"
+tags:
+  - zdaslang
+  - spec
+---
+
 # Typed V2 conditional: real upstream source to LLVM and ZJIT
 
 **Verified 2026-12-03, arm64 macOS 27.0.1, Zig 0.17.1, LLVM 22.1.8, same pinned Daslang `354993026c249ba1c13dd4393b54e34681777951` and ZJIT `db52f694477ef2dad6b95afb358b19e632087ace`.** Functional Debug adapter only. No new upstream build, installation or tracked upstream modification; the existing adapter rebuilt one C++ translation unit and linked against the existing pinned stock interpreter library.
@@ -47,10 +54,10 @@ LLVM emits `icmp ult/ule/ugt/uge/eq/ne` on U32/i32, a true `condbr` and two retu
 
 ## Next slice: equivalent loop work for measured baseline
 
-The [stock Release scalar+branch fixture](STOCK_BENCHMARK.md) uses `(seed : uint; n : int)`, `var acc = seed`, `for (i in range(n))`, U32 wrap assignment and `return acc`; the branch variant updates `acc` in either arm. The current pure single-tail branch is useful but **does not compile this loop**. Do not compare current 64-byte bodies to the stock whole-loop timings or claim startup superiority.
+The [[STOCK_BENCHMARK|stock Release scalar+branch fixture]] uses `(seed : uint; n : int)`, `var acc = seed`, `for (i in range(n))`, U32 wrap assignment and `return acc`; the branch variant updates `acc` in either arm. The current pure single-tail branch is useful but **does not compile this loop**. Do not compare current 64-byte bodies to the stock whole-loop timings or claim startup superiority.
 
 V3 proposal: a separate typed CFG record with public I32 loop bound, U32 state and explicit integer conversions, blocks, parameters/SSA edge arguments, conditional/unconditional terminators, bounded backedges and dataflow verification. Anchor range semantics to exact resolved `RangeType<int32_t>` ([rangetype.h](https://github.com/GaijinEntertainment/daScript/blob/354993026c249ba1c13dd4393b54e34681777951/include/daScript/misc/rangetype.h), constructor `from=0, to=n`) and the [stock `SimNode_ForRange` implementation](https://github.com/GaijinEntertainment/daScript/blob/354993026c249ba1c13dd4393b54e34681777951/include/daScript/simulate/runtime_range.h): `[from,to)`, no iteration if `from >= to`, increment toward `to`, evaluate source once. For `range(n)`, `n <= 0` must return unchanged seed. Stop before signed induction overflow; prove index conversion `uint(i)` from nonnegative `i` and U32 accumulator wrap.
 
 The producer must check [`ExprLet` / `ExprFor` / assignment `ExprCopy` and actual variable identities](https://github.com/GaijinEntertainment/daScript/blob/354993026c249ba1c13dd4393b54e34681777951/include/daScript/ast/ast_expressions.h) post-inference/optimization: exactly one local by-value U32 accumulator, one resolved signed range source and one iterator, no closure/finalizers/aliases/references/other writes, no unproved break/continue/panic/side effects. Lower loop header with carried `i` and `acc` (LLVM phi nodes, ZJIT `bra`/`cbra` block arguments), condition signed `i < n`, branch body with explicit merge/next `acc`, backedge and exit return. Reject invalid block graph/predecessor/edge type, out-of-bounds IDs, missing terminators, non-dominating values and unsupported loops. First tests use independent source oracle for `n` negative, zero, one, small and representative 100,000 with seeds across unsigned boundaries; bounded execution in tests, not iterating extreme `INT_MAX` just to claim coverage. Verify stock interpreter and both providers, then evaluate actual whole kernels in Release; separate analyzed frontend, exporter/lowering, first native callable and hot execution plus exact Context dispatch. Measure stock cached DLL cold/warm separately. Only then consider AOT with comparable runtime/ABI and representative programs. ZGC stays a separate managed semantics gate.
 
-Follow-on: [V3 structured range-loop verification](BRIDGE_V3.md) now compiles the two exact stock benchmark kernels and passes 132 additional interpreter/native cases per provider. This remains a functional Debug proof; equivalent Release performance is pending.
+Follow-on: [[BRIDGE_V3|V3 structured range-loop verification]] now compiles the two exact stock benchmark kernels and passes 132 additional interpreter/native cases per provider. This remains a functional Debug proof; equivalent Release performance is pending.

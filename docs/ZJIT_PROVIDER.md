@@ -1,3 +1,10 @@
+---
+title: "Optional native ZJIT scalar provider"
+tags:
+  - zdaslang
+  - spec
+---
+
 # Optional native ZJIT scalar provider
 
 The same real analyzed V1 snapshot used by the LLVM ORC probe now has a second **strict native** provider. It is opt-in, and does not replace the LLVM path or the interpreter/context ABI yet.
@@ -42,6 +49,6 @@ zdas_affine_u32: 7 analyzed nodes, 52 interpreter/native comparisons (PASS)
 frontend status 0: OK
 ```
 
-The two actual `.das` functions therefore pass 104 stock-interpreter ↔ LLVM comparisons (including independent arithmetic oracle) **and** 104 stock-interpreter ↔ ZJIT comparisons. Both type-invalid and valid-but-unsupported fixtures still refuse before native callback. The 20/40 bytes are raw emitted native code only, not a measured size/speed comparison against LLVM or stock Daslang. The default LLVM-only path remains functional. No AOT rewrite decision or performance claim follows from these tiny correctness fixtures; fair own-provider measurements against the [stock Release baseline](STOCK_BENCHMARK.md) remain pending.
+The two actual `.das` functions therefore pass 104 stock-interpreter ↔ LLVM comparisons (including independent arithmetic oracle) **and** 104 stock-interpreter ↔ ZJIT comparisons. Both type-invalid and valid-but-unsupported fixtures still refuse before native callback. The 20/40 bytes are raw emitted native code only, not a measured size/speed comparison against LLVM or stock Daslang. The default LLVM-only path remains functional. No AOT rewrite decision or performance claim follows from these tiny correctness fixtures; fair own-provider measurements against the [[STOCK_BENCHMARK|stock Release baseline]] remain pending.
 
-[V2 typed conditional](BRIDGE_V2.md) uses strict native ZJIT unsigned `cbr`, masked i64 operands and separate return blocks for all six comparison ops; 312 additional real-source interpreter comparisons, 147 standalone synthetic comparisons (still no libLLVM) and default LLVM-only regression passed. The historical V1 evidence above is unchanged.
+[[BRIDGE_V2|V2 typed conditional]] uses strict native ZJIT unsigned `cbr`, masked i64 operands and separate return blocks for all six comparison ops; 312 additional real-source interpreter comparisons, 147 standalone synthetic comparisons (still no libLLVM) and default LLVM-only regression passed. The historical V1 evidence above is unchanged.
