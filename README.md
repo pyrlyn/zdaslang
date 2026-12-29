@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="zdaslang logo" width="96" height="96">
+  </picture>
+</p>
+
 # ZDaslang
 
 An independent experimental compiler backend for [Daslang (formerly daScript)](https://github.com/GaijinEntertainment/daScript), written in Zig. Reuse the upstream parser, type inference, macro expansion, semantic analysis and runtime; do not create a second language.
