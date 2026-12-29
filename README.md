@@ -1,3 +1,6 @@
+> [!WARNING]
+> **In development.** This project has no stable release yet.
+
 # ZDaslang
 
 An independent experimental compiler backend for [Daslang (formerly daScript)](https://github.com/GaijinEntertainment/daScript), written in Zig. Reuse the upstream parser, type inference, macro expansion, semantic analysis and runtime; do not create a second language.
