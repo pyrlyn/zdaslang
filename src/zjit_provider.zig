@@ -70,7 +70,7 @@ pub fn compilePair(allocator: std.mem.Allocator, function: *const bridge.Functio
         try emitRange(&f, block, mask, &params, values, function, 0, function.nodes.len, null, null);
         try f.emit(block, .{ .ret = values[function.return_node] });
     }
-    return finish(allocator, &f);
+    return finish(allocator, &f, .integer);
 }
 
 // Signed V6 uses an explicitly sign-extended i64 ABI. Every I32
@@ -137,14 +137,18 @@ pub fn compileSignedPair(allocator: std.mem.Allocator, function: *const bridge.F
         try emitSignedRange(&f, entry, shift, &params, values, function, 0, function.nodes.len);
         try f.emit(entry, .{ .ret = values[function.return_node] });
     }
-    return finish(allocator, &f);
+    return finish(allocator, &f, .integer);
 }
 
-fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func) !Executable {
+pub const Kind = enum { integer, float };
+
+/// Every compile path ends here, so no lowering reaches native code without the SSA and type
+/// checks. `kind` keeps the integer and the float gates apart.
+pub fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func, kind: Kind) !Executable {
     try f.verifySsa(allocator);
     const types = try f.verifyTypeCheck(allocator);
     defer allocator.free(types);
-    if (!f.isIntOnly()) return error.UnsupportedNativeIr;
+    if (f.isIntOnly() != (kind == .integer)) return error.UnsupportedNativeIr;
 
     var buffer = jit.CodeBuffer.init(allocator);
     defer buffer.deinit();
@@ -184,13 +188,21 @@ fn emitFloatRange(f: *jit.ir.Func, block: u32, values: []jit.ir.VReg, function: 
         }
     }
 }
+pub fn floatPairName(result: bridge.Type) []const u8 {
+    return switch (result) {
+        .f32 => "zdas_scalar_f32_pair",
+        .f64 => "zdas_scalar_f64_pair",
+        else => unreachable, // compileFloatPair refuses other types first
+    };
+}
+
 pub fn compileFloatPair(allocator: std.mem.Allocator, function: *const bridge.Function) !Executable {
     if (function.parameters.len != 2 or function.parameters[0] != function.result or function.parameters[1] != function.result) return error.UnsupportedSignature;
     const ty: jit.ir.Type = if (function.version == 7 and function.result == .f32) .f32 else if (function.version == 8 and function.result == .f64) .f64 else return error.UnsupportedSignature;
     if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
     var f = jit.ir.Func.init(allocator);
     defer f.deinit();
-    f.name = "zdas_scalar_f32_pair";
+    f.name = floatPairName(function.result);
     f.params = 2;
     f.num_vregs = 2;
     f.param_types = if (ty == .f32) &.{ .f32, .f32 } else &.{ .f64, .f64 };
@@ -226,19 +238,7 @@ pub fn compileFloatPair(allocator: std.mem.Allocator, function: *const bridge.Fu
         try emitFloatRange(&f, entry, values, function, 0, function.nodes.len, ty);
         try f.emit(entry, .{ .ret = values[function.return_node] });
     }
-    const types = try f.verifyTypeCheck(allocator);
-    defer allocator.free(types);
-    if (f.isIntOnly()) return error.UnsupportedNativeIr;
-    var buffer = jit.CodeBuffer.init(allocator);
-    defer buffer.deinit();
-    switch (builtin.cpu.arch) {
-        .aarch64 => _ = try jit.aarch64_compiler.compile(allocator, &f, &buffer, .{}),
-        .x86_64 => _ = try jit.x86_64_compiler.compile(allocator, &f, &buffer, .{}),
-        else => return error.UnsupportedHost,
-    }
-    const size = buffer.code().len;
-    if (size == 0) return error.EmptyNativeCode;
-    return .{ .mapping = try jit.JitRuntime.add(&buffer), .code_bytes = size };
+    return finish(allocator, &f, .float);
 }
 
 fn comparison(op: bridge.Op) jit.ir.CondCode {

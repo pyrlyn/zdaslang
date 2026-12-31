@@ -31,7 +31,9 @@ LLVM uses native i32-bitcast float constants, FAdd/FSub/FMul and FCmp
 without fast-math; both conditional arms have distinct blocks. ZJIT uses
 the pinned typed float IR, validation and native code generation, never
 integer emulation or LLVM fallback. No optimizer fast-math or FMA request.
-The existing integer-only ZJIT finish gate remains unchanged. The V4
+The integer and the float path end in the same ZJIT finish step: the SSA
+check, the type check, then a gate that accepts integer-only IR on the
+integer paths and refuses it on the float path. The V4
 Context runner receives a distinct F32 signature and requires a native
 float(float,float) ABI, verifying the stock actual
 `verifyCall<float,float,float>`. The C++ thunk uses stock `cast<float>`
