@@ -1,6 +1,6 @@
 # Review notes (Dec 27)
 
-Scope: the changes since Dec 24 and a pass over the rest of the repository (bridge, managed store, lowering, the ZJIT provider and the probes). No bugs that needed a fix were found; these are remarks. Both have been resolved since: `compileFloatPair` ends in the same `finish` step as the integer and loop paths, and the native function name follows the result type.
+Scope: the changes since Dec 24 and a pass over the rest of the repository (bridge, managed store, lowering, the ZJIT provider and the probes). No bugs that needed a fix were found; these are remarks. Both have been resolved since: `compileFloatPair` ends in the same finish step as the integer and loop paths, and the native function name follows the result type.
 
 ## `compileFloatPair` skips the SSA check
 

@@ -46,7 +46,7 @@ fn refuseDoubleDefinition(allocator: std.mem.Allocator, ty: jit.ir.Type) !void {
     try f.emit(entry, .{ .typed = .{ .op = .add, .ty = ty, .dst = dst, .a = 0, .b = 1 } });
     try f.emit(entry, .{ .typed = .{ .op = .sub, .ty = ty, .dst = dst, .a = 0, .b = 1 } });
     try f.emit(entry, .{ .ret = dst });
-    if (provider.finish(allocator, &f, .float)) |unexpected| {
+    if (provider.finishKind(allocator, &f, .float)) |unexpected| {
         unexpected.deinit();
         return error.InvalidSsaCompiled;
     } else |err| {

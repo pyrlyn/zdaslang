@@ -70,7 +70,7 @@ pub fn compilePair(allocator: std.mem.Allocator, function: *const bridge.Functio
         try emitRange(&f, block, mask, &params, values, function, 0, function.nodes.len, null, null);
         try f.emit(block, .{ .ret = values[function.return_node] });
     }
-    return finish(allocator, &f, .integer);
+    return finish(allocator, &f);
 }
 
 // Signed V6 uses an explicitly sign-extended i64 ABI. Every I32
@@ -137,14 +137,18 @@ pub fn compileSignedPair(allocator: std.mem.Allocator, function: *const bridge.F
         try emitSignedRange(&f, entry, shift, &params, values, function, 0, function.nodes.len);
         try f.emit(entry, .{ .ret = values[function.return_node] });
     }
-    return finish(allocator, &f, .integer);
+    return finish(allocator, &f);
+}
+
+fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func) !Executable {
+    return finishKind(allocator, f, .integer);
 }
 
 pub const Kind = enum { integer, float };
 
 /// Every compile path ends here, so no lowering reaches native code without the SSA and type
 /// checks. `kind` keeps the integer and the float gates apart.
-pub fn finish(allocator: std.mem.Allocator, f: *jit.ir.Func, kind: Kind) !Executable {
+pub fn finishKind(allocator: std.mem.Allocator, f: *jit.ir.Func, kind: Kind) !Executable {
     try f.verifySsa(allocator);
     const types = try f.verifyTypeCheck(allocator);
     defer allocator.free(types);
@@ -238,7 +242,7 @@ pub fn compileFloatPair(allocator: std.mem.Allocator, function: *const bridge.Fu
         try emitFloatRange(&f, entry, values, function, 0, function.nodes.len, ty);
         try f.emit(entry, .{ .ret = values[function.return_node] });
     }
-    return finish(allocator, &f, .float);
+    return finishKind(allocator, &f, .float);
 }
 
 fn comparison(op: bridge.Op) jit.ir.CondCode {
