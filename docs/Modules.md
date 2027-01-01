@@ -135,8 +135,9 @@ pairs, for example `signed_scalar.das` and `signed_refused.das`, `float_semantic
 
 [CMakeLists.txt](../benchmarks/CMakeLists.txt) builds the stock upstream Release tool and
 libraries from the pinned checkout with the upstream LLVM path enabled. The Python drivers
-(`stock_tiers.py`, `own_vs_stock.py`, `context_vs_stock.py`, `aot_vs_stock.py`,
+(`stock_tiers.py`, `stock_cache.py`, `own_vs_stock.py`, `context_vs_stock.py`, `aot_vs_stock.py`,
 `zjit_mask_policy.py`) run and validate the comparisons described in [[STOCK_BENCHMARK]],
 [[OWN_RELEASE_BENCHMARK]], [[CONTEXT_RELEASE_BENCHMARK]], [[AOT_PURE_FEASIBILITY]] and
 [[ZJIT_MASK_POLICY]]. The `test_*.py` files are unit tests for the output parsers and validators
-and need no upstream build. `scalar_branch*.das` are the benchmark workloads.
+and need no upstream build. `scalar_branch*.das` are the benchmark workloads, and
+`large_workload.py` generates a larger one.

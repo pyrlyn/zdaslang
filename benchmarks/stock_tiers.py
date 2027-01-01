@@ -5,6 +5,7 @@ Build the separately pinned stock Release tool first. This driver retains all
 logs/artifacts and refuses checksum mismatches or interpreter fallback in JIT.
 """
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -25,8 +26,8 @@ MASK = (1 << 32) - 1
 PATTERN = re.compile(r"^ZDAS_BENCH\|(scalar|branch)\|(\d+)\|(\d+)\|(0x[0-9a-fA-F]+|\d+)$")
 
 
-def oracle(kind, r):
-    acc = SEED + r
+def oracle(kind, r, seed=SEED):
+    acc = seed + r
     for i in range(ROUNDS):
         if kind == "scalar" or acc < (1 << 31):
             acc = ((acc + i) * 1664525 + 1013904223) & MASK
@@ -38,7 +39,8 @@ def oracle(kind, r):
 EXPECTED = {(kind, r): oracle(kind, r) for kind in ("scalar", "branch") for r in range(BATCHES)}
 
 
-def validate(text, required_tier=None):
+def validate(text, required_tier=None, expected=None):
+    expected = EXPECTED if expected is None else expected
     samples = {}
     markers = []
     for line in text.splitlines():
@@ -51,11 +53,11 @@ def validate(text, required_tier=None):
             raise ValueError(f"malformed benchmark sample: {line}")
         kind, r, elapsed, checksum = match.groups()
         key = kind, int(r)
-        if key in samples or key not in EXPECTED or int(checksum, 0) != EXPECTED[key]:
-            raise ValueError(f"invalid/duplicate checksum: {line}; expected {EXPECTED.get(key)}")
+        if key in samples or key not in expected or int(checksum, 0) != expected[key]:
+            raise ValueError(f"invalid/duplicate checksum: {line}; expected {expected.get(key)}")
         samples[key] = int(elapsed)
-    if set(samples) != set(EXPECTED):
-        raise ValueError(f"missing benchmark cases: {set(EXPECTED) - set(samples)}")
+    if set(samples) != set(expected):
+        raise ValueError(f"missing benchmark cases: {set(expected) - set(samples)}")
     if required_tier is not None and markers != [required_tier]:
         raise ValueError(f"tier dispatch not demonstrated: {markers}, expected {required_tier}")
     return {kind: {"first_ns": samples[kind, 0],
@@ -67,6 +69,80 @@ def validate(text, required_tier=None):
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def checked_cli(upstream, build):
+    """Path of the stock CLI, after refusing any other revision or build configuration."""
+    if platform.system() not in ("Darwin", "Linux"):
+        raise ValueError("stock harness currently targets macOS/Linux")
+    if subprocess.check_output(["git", "-C", upstream, "rev-parse", "HEAD"], text=True).strip() != PIN:
+        raise ValueError("wrong upstream revision")
+    subprocess.run(["git", "-C", upstream, "diff", "--quiet", "HEAD", "--"], check=True)
+    cache = (build / "CMakeCache.txt").read_text()
+    if "CMAKE_BUILD_TYPE:STRING=Release" not in cache or "DAS_LLVM_DISABLED:BOOL=OFF" not in cache or str(upstream) not in cache:
+        raise ValueError("require the benchmark's exact Release/LLVM-enabled CMake configuration")
+    cli = upstream / "bin/daslang"
+    if not cli.is_file():
+        raise ValueError("build stock daslang and libDaScript_runtime first")
+    return cli
+
+
+def child_environment(llvm_runtime_dir=None):
+    """Environment of benchmark children only; no inherited Daslang tuning or cache policy."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("DAS_")}
+    env["DAS_JOBQUE_THREADS"] = "2"
+    if llvm_runtime_dir:
+        dependency_dir = llvm_runtime_dir.resolve()
+        if not dependency_dir.is_dir():
+            raise ValueError("LLVM runtime dependency directory does not exist")
+        loader_variable = "DYLD_FALLBACK_LIBRARY_PATH" if platform.system() == "Darwin" else "LD_LIBRARY_PATH"
+        env[loader_variable] = str(dependency_dir) + (os.pathsep + env[loader_variable] if env.get(loader_variable) else "")
+    return env
+
+
+class Recorder:
+    """Runs children one at a time and keeps every log and row, also of a failed command."""
+
+    def __init__(self, out, env, report):
+        self.out, self.env, self.report = out, env, report
+
+    def save(self):
+        (self.out / "report.json").write_text(json.dumps(self.report, indent=2) + "\n")
+
+    def run(self, label, command, expected_tier=None, check_output=False, timeout=300, extra_env=None,
+            cwd=None, check=None, allow_failure=False):
+        """`check` maps stdout to the row's samples; `check_output` uses the kernel validator."""
+        print(label, flush=True)
+        start = time.perf_counter_ns()
+        command_env = {**self.env, **(extra_env or {})}
+        process = subprocess.Popen([str(x) for x in command], env=command_env, cwd=cwd or self.out, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+        timed_out = False
+        try:
+            stdout, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # Only terminate this command's own process group (compiler/linker children).
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                stdout, _ = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                stdout, _ = process.communicate()
+        elapsed = time.perf_counter_ns() - start
+        (self.out / (label + ".log")).write_text(stdout)
+        row = {"label": label, "command": [str(x) for x in command], "wall_ns": elapsed,
+               "exit": process.returncode, "timeout": timed_out, "extra_env": extra_env or {}}
+        self.report["runs"].append(row)
+        self.save()
+        if (timed_out or process.returncode != 0) and not allow_failure:
+            raise RuntimeError(f"{label} failed; see its log")
+        if check_output:
+            check = functools.partial(validate, required_tier=expected_tier)
+        if check is not None:
+            row["samples"] = check(stdout)
+            self.save()
+        return row
 
 
 def main():
@@ -84,30 +160,12 @@ def main():
         return
     if not all((args.upstream, args.build, args.out)) or not 1 <= args.trials <= 10:
         parser.error("require --upstream, --build, --out; trials 1..10")
-    if platform.system() not in ("Darwin", "Linux"):
-        parser.error("stock harness currently targets macOS/Linux")
     upstream, build, out = (p.resolve() for p in (args.upstream, args.build, args.out))
-    if subprocess.check_output(["git", "-C", upstream, "rev-parse", "HEAD"], text=True).strip() != PIN:
-        raise ValueError("wrong upstream revision")
-    subprocess.run(["git", "-C", upstream, "diff", "--quiet", "HEAD", "--"], check=True)
-    cache = (build / "CMakeCache.txt").read_text()
-    if "CMAKE_BUILD_TYPE:STRING=Release" not in cache or "DAS_LLVM_DISABLED:BOOL=OFF" not in cache or str(upstream) not in cache:
-        raise ValueError("require the benchmark's exact Release/LLVM-enabled CMake configuration")
-    cli = upstream / "bin/daslang"
-    if not cli.is_file():
-        raise ValueError("build stock daslang and libDaScript_runtime first")
+    cli = checked_cli(upstream, build)
     out.mkdir(parents=False, exist_ok=False)
-    # Avoid inherited Daslang tuning/cache policy changing this controlled run.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("DAS_")}
+    env = child_environment(args.llvm_runtime_dir)
     # Run in the new scratch directory (not the user's cwd), disable application
     # AST cache and JIT DLL cache, do not pretend to flush the OS page cache.
-    env["DAS_JOBQUE_THREADS"] = "2"
-    if args.llvm_runtime_dir:
-        dependency_dir = args.llvm_runtime_dir.resolve()
-        if not dependency_dir.is_dir():
-            raise ValueError("LLVM runtime dependency directory does not exist")
-        loader_variable = "DYLD_FALLBACK_LIBRARY_PATH" if platform.system() == "Darwin" else "LD_LIBRARY_PATH"
-        env[loader_variable] = str(dependency_dir) + (os.pathsep + env[loader_variable] if env.get(loader_variable) else "")
     compile_cmd = [str(cli), "-dasroot", str(upstream), "-no-module-cache"]
     source = str(HERE / "scalar_branch.das")
     report = {"pin": PIN, "platform": platform.platform(), "python": sys.version,
@@ -117,39 +175,8 @@ def main():
               "cli_sha256": digest(cli), "fixture_sha256": digest(Path(source)),
               "cmake_cache_sha256": digest(build / "CMakeCache.txt"), "runs": []}
 
-    def save():
-        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-
-    def run(label, command, expected_tier=None, check_output=False, timeout=300, extra_env=None):
-        print(label, flush=True)
-        start = time.perf_counter_ns()
-        command_env = {**env, **(extra_env or {})}
-        process = subprocess.Popen([str(x) for x in command], env=command_env, cwd=out, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, start_new_session=True)
-        timed_out = False
-        try:
-            stdout, _ = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            # Only terminate this command's own process group (compiler/linker children).
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                stdout, _ = process.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                stdout, _ = process.communicate()
-        elapsed = time.perf_counter_ns() - start
-        (out / (label + ".log")).write_text(stdout)
-        row = {"label": label, "command": [str(x) for x in command], "wall_ns": elapsed,
-               "exit": process.returncode, "timeout": timed_out, "extra_env": extra_env or {}}
-        report["runs"].append(row)
-        save()
-        if timed_out or process.returncode != 0:
-            raise RuntimeError(f"{label} failed; see its log")
-        if check_output:
-            row["samples"] = validate(stdout, expected_tier)
-            save()
-        return row
+    recorder = Recorder(out, env, report)
+    save, run = recorder.save, recorder.run
 
     def artifact(row, path):
         if not path.is_file() or path.stat().st_size == 0:
