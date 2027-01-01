@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Deterministic multi-module Daslang workload with its own Python oracle.
 
 It gives the front end and the JIT a program of realistic size: several modules, hundreds of
@@ -6,7 +5,6 @@ functions of four shapes, a struct and arrays. Every result is a pure U32 value 
 oracle here computes without Daslang. `edit=True` changes one constant in the last module,
 so a stale cached program prints checksums that the oracle refuses.
 """
-import argparse
 import functools
 from pathlib import Path
 import re
@@ -167,11 +165,3 @@ def write(directory, edit=False):
         if not path.is_file() or path.read_text() != text:
             path.write_text(text)
     return Path(directory) / MAIN
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="existing directory for the generated sources")
-    parser.add_argument("--edit", action="store_true")
-    options = parser.parse_args()
-    print(write(options.directory, options.edit))

@@ -27,7 +27,7 @@ SEQUENCE = (("cold", False, "miss"), ("warm", False, "hit"), ("edit", True, "mis
             ("edit-warm", True, "hit"), ("revert", False, "hit"))
 CACHE_POLICIES = {"dll": ["-no-module-cache"], "dll-ast": []}
 SELF_TESTS = ("tests/language", "tests/jit_tests")
-LOG_LINE = re.compile(r"LLVM JIT: DLL cache (hit|miss)\b.*?([^/\\\s]+)\.dll")
+LOG_LINE = re.compile(r"LLVM JIT: DLL cache (hit|miss, codegen for) (\S+)\.dll")
 OBJECT_CACHE = re.compile(r"LLVM JIT: obj cache - (\d+)/(\d+) partitions cached")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 COUNTS = re.compile(r"(\d+) tests, (\d+) passed, (\d+) failed, (\d+) errors, (\d+) skipped")
@@ -91,7 +91,8 @@ def logged_event(text):
     events = LOG_LINE.findall(text)
     if len(events) != 1:
         raise ValueError(f"expected one DLL cache line in the JIT log, got {events}")
-    return events[0]
+    event, path = events[0]
+    return event.partition(",")[0], Path(path).name
 
 
 def object_cache(text):
