@@ -51,10 +51,11 @@ header that the build translates into the Zig module `bridge_c`.
 | [bridge_v7.h](../src/bridge_v7.h) | V7 `F32(F32,F32)`, see [[BRIDGE_V7]] |
 | [bridge_v8.h](../src/bridge_v8.h) | V8 `F64(F64,F64)`, see [[BRIDGE_V8]] |
 | [bridge_v9.h](../src/bridge_v9.h) | V9 integer division, modulo, shifts and casts, packed native result, see [[BRIDGE_V9]] |
+| [bridge_v10.h](../src/bridge_v10.h) | V10 nested conditionals over the V9 operations, see [[BRIDGE_V10]] |
 | [bridge_managed_v5.h](../src/bridge_managed_v5.h) | V5 managed records, see [[MANAGED_EXECUTOR_V5]] |
 | [frontend_probe_v1.h](../src/frontend_probe_v1.h), [frontend_probe_v3.h](../src/frontend_probe_v3.h) | Source probe entry points and status codes |
 | [frontend_dispatch_v4.h](../src/frontend_dispatch_v4.h) | Context dispatch units, entries, summary and `zdas_frontend_run_v4`, see [[CONTEXT_DISPATCH]] |
-| [frontend_signed_v6.h](../src/frontend_signed_v6.h), [frontend_float_v7.h](../src/frontend_float_v7.h), [frontend_double_v8.h](../src/frontend_double_v8.h), [frontend_integer_v9.h](../src/frontend_integer_v9.h) | Signed, floating-point and V9 integer probe entry points |
+| [frontend_signed_v6.h](../src/frontend_signed_v6.h), [frontend_float_v7.h](../src/frontend_float_v7.h), [frontend_double_v8.h](../src/frontend_double_v8.h), [frontend_integer_v9.h](../src/frontend_integer_v9.h) | Signed, floating-point and V9/V10 integer probe entry points |
 | [frontend_managed_exec_v5.h](../src/frontend_managed_exec_v5.h) | Managed execution probe entry point |
 | [bridge_fixture.h](../src/bridge_fixture.h) | Synthetic test producer, not an upstream adapter |
 | [llvm_c.h](../src/llvm_c.h) | The LLVM-C headers translated into the Zig module `llvm_c` |
@@ -82,7 +83,7 @@ Both write the library to `bridge-lib/` under the CMake build directory; that di
 | File | Purpose |
 | --- | --- |
 | [bridge.zig](../src/bridge.zig) | Validates a raw record and copies it into an owned `Function`. Entry points `ingest`, `ingestVersioned`, `ingestSigned`, `ingestFloat`, `ingestDouble`. Holds the bridge unit tests. |
-| [bridge_integer.zig](../src/bridge_integer.zig) | `ingest` for the V9 integer record and `Function.unpack` for the packed native result. |
+| [bridge_integer.zig](../src/bridge_integer.zig) | `ingest` for the V9 and V10 integer records and `Function.unpack` for the packed native result. |
 | [bridge_loop.zig](../src/bridge_loop.zig) | `ingest` for the V3 loop record; reuses the expression validator for the loop body. |
 | [bridge_managed.zig](../src/bridge_managed.zig) | Allocation-free verifier for V5 managed records (`verify`); no frontend or collector dependency. |
 | [lowering.zig](../src/lowering.zig) | `addFunction`, `addInteger` and `addLoop` turn an owned snapshot into an LLVM function through LLVM-C. A conditional becomes real branches, a loop becomes header, body and exit blocks with phis. |
@@ -102,7 +103,7 @@ Built by [build.zig](../build.zig); see [[Build#Build options]] for the options 
 | `zdaslang-frontend-probe` | [frontend_probe.zig](../src/frontend_probe.zig) | Real source V1/V2 functions and stock memory lifetime modes against the interpreter. See [[FRONTEND_PROBE]]. |
 | `zdaslang-loop-probe` | [loop_probe.zig](../src/loop_probe.zig) | V3 loops against the interpreter. |
 | `zdaslang-signed-probe` | [signed_probe.zig](../src/signed_probe.zig) | V6 signed functions against the interpreter. |
-| `zdaslang-integer-probe` | [integer_probe.zig](../src/integer_probe.zig) | V9 results, errors and error positions against the interpreter. |
+| `zdaslang-integer-probe` | [integer_probe.zig](../src/integer_probe.zig) | V9 and V10 results, errors and error positions against the interpreter. |
 | `zdaslang-float-probe`, `zdaslang-double-probe` | [float_probe.zig](../src/float_probe.zig) | V7 and V8; one source file built twice with a `double` build option. |
 | `zdaslang-float-provider-probe` | [float_provider_probe.zig](../src/float_provider_probe.zig) | Hand-written F32 IR feasibility check for both providers. See [[FLOAT_SEMANTICS]]. |
 | `zdaslang-dispatch-probe` | [dispatch_probe.zig](../src/dispatch_probe.zig) | Context install, invoke and restore gates. |
@@ -130,7 +131,7 @@ pairs, for example `signed_scalar.das` and `signed_refused.das`, `float_semantic
 | [frontend_probe.sh](../scripts/frontend_probe.sh) | Debug adapter build plus the real-source probes |
 | [ci_release.sh](../scripts/ci_release.sh) | The full Release gate that CI runs, see [[CI]] |
 | `runner_probe.py`, `runner_build_failure.py` | Functional tests for the `zdaslang` runner and its C ABI |
-| `signed_context_probe.py`, `float_context_probe.py`, `double_context_probe.py`, `integer_context_probe.py` | Context dispatch checks through the runner for V6, V7, V8 and V9 |
+| `signed_context_probe.py`, `float_context_probe.py`, `double_context_probe.py`, `integer_context_probe.py` | Context dispatch checks through the runner for V6, V7, V8, V9 and V10 |
 | `float_semantics_oracle.py`, `double_semantics_oracle.py` | Independent floating-point oracles |
 | `managed_source_proof.py`, `managed_execution_probe.py`, `managed_stock_limit.py`, `managed_inventory.py` | Managed V5 source proofs and diagnostics |
 

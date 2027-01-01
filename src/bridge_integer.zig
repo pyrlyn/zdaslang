@@ -1,5 +1,5 @@
-//! Validate and own V9 records: I32(I32,I32) with raising division and modulo, masked shifts and
-//! I32/U32 casts. Separate from bridge.zig, whose decoders keep rejecting these operations.
+//! Validate and own V9 and V10 records: I32(I32,I32) with raising division and modulo, masked
+//! shifts and I32/U32 casts. V10 also nests conditionals. Separate from bridge.zig, whose decoders keep rejecting these operations.
 const std = @import("std");
 const c = @import("bridge_c");
 
@@ -59,6 +59,8 @@ pub const Function = struct {
     id: u64,
     nodes: []const Node,
     return_node: u32,
+    /// V10: one expression tree in canonical postorder, with conditionals at any depth.
+    nested: bool = false,
 
     pub fn deinit(self: *Function, allocator: std.mem.Allocator) void {
         allocator.free(self.nodes);
@@ -90,7 +92,7 @@ pub const Function = struct {
     }
 };
 
-fn decodeNode(raw: c.zdas_expr_v1, index: usize, previous: []const Node) !Node {
+fn decodeNode(raw: c.zdas_expr_v1, index: usize, previous: []const Node, nested: bool) !Node {
     const ty: Type = switch (raw.type_tag) {
         c.ZDAS_TYPE_I32 => .i32,
         c.ZDAS_TYPE_U32 => .u32,
@@ -131,7 +133,8 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, previous: []const Node) !Node {
         },
         c.ZDAS_OP_CMP_EQ => .eq,
         c.ZDAS_OP_CMP_NE => .ne,
-        c.ZDAS_OP_IF_I32 => .@"if",
+        c.ZDAS_OP_IF_I32 => if (ty == .i32) .@"if" else return error.TypeMismatch,
+        c.ZDAS_OP_IF_U32 => if (!nested) return error.UnsupportedOperation else if (ty == .u32) .@"if" else return error.TypeMismatch,
         else => return error.UnsupportedOperation,
     };
     switch (op) {
@@ -164,8 +167,8 @@ fn decodeNode(raw: c.zdas_expr_v1, index: usize, previous: []const Node) !Node {
         },
         .@"if" => {
             if (raw.lhs >= index or raw.rhs >= index or raw.immediate >= index) return error.BadOperand;
-            if (ty != .i32 or previous[raw.lhs].ty != .boolean or previous[raw.rhs].ty != .i32 or
-                previous[@intCast(raw.immediate)].ty != .i32) return error.TypeMismatch;
+            if (previous[raw.lhs].ty != .boolean or previous[raw.rhs].ty != ty or
+                previous[@intCast(raw.immediate)].ty != ty) return error.TypeMismatch;
         },
     }
     return .{
@@ -192,9 +195,32 @@ fn checkRegion(nodes: []const Node, start: u32, end: u32, comparison: bool) !voi
     }
 }
 
+/// The record must be one tree in canonical postorder. `firsts[i]` is the first node of the subtree
+/// that ends at node `i`; a node's operands are the subtrees directly before it, without gaps.
+fn checkTree(allocator: std.mem.Allocator, nodes: []const Node) !void {
+    const firsts = try allocator.alloc(u32, nodes.len);
+    defer allocator.free(firsts);
+    for (nodes, firsts, 0..) |node, *first, i| {
+        var next: u32 = @intCast(i);
+        const operands: []const u32 = switch (node.op) {
+            .param, .constant => &.{},
+            .cast => &.{node.lhs},
+            .@"if" => &.{ node.immediate, node.rhs, node.lhs },
+            else => &.{ node.rhs, node.lhs },
+        };
+        for (operands) |operand| {
+            if (next == 0 or operand != next - 1) return error.NonCanonicalOrder;
+            next = firsts[operand];
+        }
+        first.* = next;
+    }
+    if (firsts[nodes.len - 1] != 0) return error.NonCanonicalOrder;
+}
+
 /// Same ownership and pointer contract as `bridge.ingest`.
 pub fn ingest(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Function {
-    if (raw.abi_version != c.ZDAS_BRIDGE_V9) return error.UnsupportedVersion;
+    const nested = raw.abi_version == c.ZDAS_BRIDGE_V10;
+    if (!nested and raw.abi_version != c.ZDAS_BRIDGE_V9) return error.UnsupportedVersion;
     if (raw.struct_size != @sizeOf(c.zdas_function_v1)) return error.InvalidHeaderSize;
     if (raw.flags != 0 or raw.reserved != 0) return error.UnsupportedFlags;
     if (raw.node_count == 0 or raw.node_count > c.ZDAS_MAX_NODES_V1) return error.InvalidCount;
@@ -204,16 +230,18 @@ pub fn ingest(allocator: std.mem.Allocator, raw: *const c.zdas_function_v1) !Fun
     if (raw.return_node != raw.node_count - 1) return error.BadReturn;
     const nodes = try allocator.alloc(Node, raw.node_count);
     errdefer allocator.free(nodes);
-    for (nodes, 0..) |*node, i| node.* = try decodeNode(raw.nodes[i], i, nodes[0..i]);
+    for (nodes, 0..) |*node, i| node.* = try decodeNode(raw.nodes[i], i, nodes[0..i], nested);
     const root = nodes[raw.return_node];
     if (root.ty != .i32) return error.TypeMismatch;
-    if (root.op == .@"if") {
+    if (nested) {
+        try checkTree(allocator, nodes);
+    } else if (root.op == .@"if") {
         if (root.lhs >= root.rhs or root.rhs >= root.immediate or root.immediate + 1 != raw.return_node) return error.InvalidRegion;
         try checkRegion(nodes, 0, root.lhs, true);
         try checkRegion(nodes, root.lhs + 1, root.rhs, false);
         try checkRegion(nodes, root.rhs + 1, root.immediate, false);
     } else try checkRegion(nodes, 0, raw.return_node, false);
-    return .{ .id = raw.function_id, .nodes = nodes, .return_node = raw.return_node };
+    return .{ .id = raw.function_id, .nodes = nodes, .return_node = raw.return_node, .nested = nested };
 }
 
 const testing = std.testing;
@@ -342,4 +370,61 @@ test "V9 packed status names a node that can raise it" {
         @as(u64, Raise.mod_zero.status(7)) << 32 | 1, // result bits next to a raise
         @as(u64, 7 << 2) << 32, // no kind
     }) |bits| try testing.expectError(error.InvalidRaiseStatus, fun.unpack(bits));
+}
+
+/// (a < b ? a : 7) / (a != b ? b : 0)
+const nested_operands = [_]c.zdas_expr_v1{
+    record(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_I32, 0, 0, 0),
+    record(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_I32, 1, 0, 0),
+    record(c.ZDAS_OP_CMP_SLT, c.ZDAS_TYPE_BOOL, 0, 1, 0),
+    record(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_I32, 0, 0, 0),
+    record(c.ZDAS_OP_CONST_I32, c.ZDAS_TYPE_I32, 0, 0, 7),
+    record(c.ZDAS_OP_IF_I32, c.ZDAS_TYPE_I32, 2, 3, 4),
+    record(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_I32, 0, 0, 0),
+    record(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_I32, 1, 0, 0),
+    record(c.ZDAS_OP_CMP_NE, c.ZDAS_TYPE_BOOL, 6, 7, 0),
+    record(c.ZDAS_OP_PARAM, c.ZDAS_TYPE_I32, 1, 0, 0),
+    record(c.ZDAS_OP_CONST_I32, c.ZDAS_TYPE_I32, 0, 0, 0),
+    record(c.ZDAS_OP_IF_I32, c.ZDAS_TYPE_I32, 8, 9, 10),
+    record(c.ZDAS_OP_DIV, c.ZDAS_TYPE_I32, 5, 11, 0),
+};
+fn expectNestedRefused(expected: anyerror, nodes: []const c.zdas_expr_v1) !void {
+    var raw = header(nodes);
+    raw.abi_version = c.ZDAS_BRIDGE_V10;
+    try testing.expectError(expected, ingest(testing.allocator, &raw));
+}
+
+test "V10 takes conditionals as operands and V9 still refuses them" {
+    var raw = header(&nested_operands);
+    try testing.expectError(error.InvalidRegion, ingest(testing.allocator, &raw));
+    raw.abi_version = c.ZDAS_BRIDGE_V10;
+    var fun = try ingest(testing.allocator, &raw);
+    defer fun.deinit(testing.allocator);
+    try testing.expect(fun.nested);
+    try testing.expectEqual(Raise.div_zero, (try fun.unpack(@as(u64, Raise.div_zero.status(12)) << 32)).raised.kind);
+}
+
+test "V10 refuses shared, unused, reordered and mistyped nodes" {
+    var nodes = nested_operands;
+    nodes[12].rhs = 9; // skips the conditional before the division
+    try expectNestedRefused(error.NonCanonicalOrder, &nodes);
+    nodes = nested_operands;
+    nodes[12].lhs = 11; // one node used twice, the first conditional unused
+    try expectNestedRefused(error.NonCanonicalOrder, &nodes);
+    nodes = nested_operands;
+    nodes[5].rhs = 4; // both arms are the same node
+    try expectNestedRefused(error.NonCanonicalOrder, &nodes);
+    nodes = nested_operands;
+    nodes[11].rhs = 3; // an arm outside the conditional
+    try expectNestedRefused(error.NonCanonicalOrder, &nodes);
+    try expectNestedRefused(error.NonCanonicalOrder, nested_operands[6..8]); // two roots
+    nodes = nested_operands;
+    nodes[5].op = c.ZDAS_OP_IF_U32;
+    try expectNestedRefused(error.TypeMismatch, &nodes);
+    nodes = nested_operands;
+    nodes[5].lhs = 1; // an integer is not a condition
+    try expectNestedRefused(error.TypeMismatch, &nodes);
+    nodes = nested_operands;
+    nodes[12].lhs = 8; // a comparison is not an operand
+    try expectNestedRefused(error.TypeMismatch, &nodes);
 }

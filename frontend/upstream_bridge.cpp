@@ -327,15 +327,27 @@ template<class Self> struct PairExported : Exported {
         if(!operation(fn,cmp,code,ZDAS_TYPE_BOOL,cond,0) || !expr(fn,yes,y) || !expr(fn,no,n)) return false;
         return append(source,Self::if_op,cond,y,n,id,Self::type_tag);
     }
-    bool buildPair(const Function *fn) {
+    // The body of a function with the exact V6 to V9 signature, or null with a reason.
+    const ExprBlock *body(const Function *fn) {
         if(!fn || !fn->exports || fn->builtIn || fn->generator || fn->lambda || fn->isClassMethod ||
                 fn->copyOnReturn || fn->moveOnReturn || fn->hasObservableEffects() || (!Self::may_raise && fn->mayRaise()) ||
                 fn->arguments.size()!=2 || !Self::pair_type(fn->result) || !Self::pair_type(fn->arguments[0]->type) ||
-                !Self::pair_type(fn->arguments[1]->type)) return refuse("unsupported "," signature/effects");
-        if(!exact(fn->body,"ExprBlock")) return refuse(""," body not block");
-        const auto b=static_cast<const ExprBlock *>(fn->body);
-        if(b->list.size()!=1 || !b->finalList.empty() || !b->arguments.empty() ||
-                b->isClosure || b->copyOnReturn || b->moveOnReturn) return refuse("unsupported "," block");
+                !Self::pair_type(fn->arguments[1]->type)) { refuse("unsupported "," signature/effects"); return nullptr; }
+        if(!exact(fn->body,"ExprBlock")) { refuse(""," body not block"); return nullptr; }
+        return static_cast<const ExprBlock *>(fn->body);
+    }
+    void publish(const Function *fn,uint32_t version,uint32_t root) {
+        parameter_types={Self::type_tag,Self::type_tag};
+        snapshot={version,uint32_t(sizeof(zdas_function_v1)),Self::type_tag,2,node_count,root,0,0,
+            fn->getMangledNameHash(),parameter_types.data(),nodes.data()};
+    }
+    static bool plainBlock(const ExprBlock *b) {
+        return b->finalList.empty() && b->arguments.empty() && !b->isClosure && !b->copyOnReturn && !b->moveOnReturn;
+    }
+    bool buildPair(const Function *fn) {
+        const auto b=body(fn);
+        if(!b) return false;
+        if(b->list.size()!=1 || !plainBlock(b)) return refuse("unsupported "," block");
         uint32_t root;
         const auto first=b->list[0];
         if(const auto ret=singleReturn(first)) {
@@ -350,9 +362,7 @@ template<class Self> struct PairExported : Exported {
             if(cond->isStatic || !yes || !no) return refuse("unsupported "," if");
             if(!branch(fn,cond,cond->cond,yes->subexpr,no->subexpr,root)) return false;
         } else return refuse("unsupported "," body");
-        parameter_types={Self::type_tag,Self::type_tag};
-        snapshot={Self::version,uint32_t(sizeof(zdas_function_v1)),Self::type_tag,2,node_count,root,0,0,
-            fn->getMangledNameHash(),parameter_types.data(),nodes.data()};
+        publish(fn,Self::version,root);
         return true;
     }
     template<class T> bool interpreted(SimFunction *fn,ModuleGroup &modules) {
@@ -456,6 +466,7 @@ struct IntegerExported : PairExported<IntegerExported> {
     std::array<zdas_eval_pair_i32_v9,ZDAS_INTEGER_CASES_V9> samples{};
     // Position the stock node reports when it raises, by node id.
     std::array<const LineInfo *,ZDAS_MAX_NODES_V1> positions{};
+    bool nested=false; // V10: a conditional is a value, not only the root
 
     static uint32_t tag(const TypeDecl *type,bool allow_lvalue=false) {
         return int_type(type,allow_lvalue)?ZDAS_TYPE_I32:uint_type(type,allow_lvalue)?ZDAS_TYPE_U32:0;
@@ -499,6 +510,13 @@ struct IntegerExported : PairExported<IntegerExported> {
         if(expr->op==">>" && name=="BinShr")return ZDAS_OP_SHR;
         return 0;
     }
+    static bool negation(const ExprOp1 *expr,uint32_t type) {
+        const auto fn=expr->func;
+        return fn && expr->op=="-" && fn->name==expr->op && fn->module==Module::require("$") && fn->builtIn &&
+            fn->policyBased && !fn->callBased && !fn->interopFn && !fn->hasObservableEffects() && !fn->mayRaise() &&
+            fn->arguments.size()==1 && tag(fn->arguments[0]->type)==type && tag(fn->result)==type &&
+            fn->getAotBasicName()=="Unm";
+    }
     // int(uint) or uint(int): the stock SimNode_Cast between two 32-bit integers.
     static bool cast_call(const ExprCall *call,uint32_t to) {
         const auto fn=call->func;
@@ -521,12 +539,79 @@ struct IntegerExported : PairExported<IntegerExported> {
             if(!cast_call(call,type)) return reject("call is not a cast between int and uint");
             return expr(fn,call->arguments[0],operand,depth+1) && append(e,ZDAS_OP_CAST,operand,0,0,id,type);
         }
+        if(nested && exact(e,"ExprOp3")) {
+            const auto tern=static_cast<const ExprOp3 *>(e);
+            if(tern->op!="?" || tern->func) return reject("unsupported integer conditional");
+            return choice(fn,tern,tern->subexpr,id,type,
+                [&](uint32_t &yes) { return expr(fn,tern->left,yes,depth+1); },
+                [&](uint32_t &no) { return expr(fn,tern->right,no,depth+1); },depth);
+        }
+        if(nested && exact(e,"ExprOp1")) {
+            // Upstream also folds `0-a` into `-a`: the same wrapping subtraction.
+            const auto neg=static_cast<const ExprOp1 *>(e);
+            uint32_t zero,operand;
+            if(!negation(neg,type)) return reject("unsupported integer unary operator");
+            return append(e,type==ZDAS_TYPE_I32?ZDAS_OP_CONST_I32:ZDAS_OP_CONST_U32,0,0,0,zero,type) &&
+                expr(fn,neg->subexpr,operand,depth+1) && append(e,ZDAS_OP_SUB_WRAP,zero,operand,0,id,type);
+        }
         if(!exact(e,"ExprOp2")) return reject("unsupported integer expression kind");
         const auto b=static_cast<const ExprOp2 *>(e);
         const auto code=op(b,type,false);
         if(!code) return reject("integer operator is not one of + - * / % << >>");
         if(!operation(fn,b,code,type,id,depth)) return false;
         positions[id]=&b->at;
+        return true;
+    }
+    // A conditional of any value type: condition, true arm, false arm, then the node that joins them.
+    template<class Yes,class No> bool choice(const Function *fn,const Expression *source,const Expression *condition,
+            uint32_t &id,uint32_t type,Yes yes,No no,unsigned depth) {
+        if(!exact(condition,"ExprOp2") || !bool_type(condition->type)) return reject("unsupported integer predicate");
+        const auto cmp=static_cast<const ExprOp2 *>(condition);
+        const auto code=comparison(cmp);
+        if(!code) return reject("unrecognized resolved integer comparison");
+        uint32_t cond,y,n;
+        return operation(fn,cmp,code,ZDAS_TYPE_BOOL,cond,depth) && yes(y) && no(n) &&
+            append(source,type==ZDAS_TYPE_I32?ZDAS_OP_IF_I32:ZDAS_OP_IF_U32,cond,y,n,id,type);
+    }
+    // The value returned by the statements of `b` from `index` on. Every path must end in a return.
+    bool statements(const Function *fn,const ExprBlock *b,size_t index,uint32_t &id,unsigned depth) {
+        if(depth>128) return reject("integer control flow depth limit");
+        if(!plainBlock(b)) return reject("unsupported integer block");
+        if(index>=b->list.size()) return reject("integer control flow path without a return");
+        const auto e=b->list[index];
+        const bool last=index+1==b->list.size();
+        if(exact(e,"ExprReturn")) {
+            const auto ret=singleReturn(e);
+            return ret && last ? expr(fn,ret->subexpr,id,depth) : reject("unsupported integer return");
+        }
+        if(!exact(e,"ExprIfThenElse")) return reject("integer statement is not a return or a conditional");
+        const auto branch=static_cast<const ExprIfThenElse *>(e);
+        if(branch->if_false && !last) return reject("integer statement after a complete conditional");
+        return conditional(fn,branch,id,depth,[&](uint32_t &no) { return statements(fn,b,index+1,no,depth+1); });
+    }
+    // `rest` is what follows a conditional without `else`.
+    template<class Rest> bool conditional(const Function *fn,const ExprIfThenElse *branch,uint32_t &id,unsigned depth,Rest rest) {
+        if(branch->isStatic) return reject("unsupported integer if");
+        return choice(fn,branch,branch->cond,id,ZDAS_TYPE_I32,
+            [&](uint32_t &yes) { return arm(fn,branch->if_true,yes,depth+1); },
+            [&](uint32_t &no) { return branch->if_false?arm(fn,branch->if_false,no,depth+1):rest(no); },depth);
+    }
+    bool arm(const Function *fn,const Expression *e,uint32_t &id,unsigned depth) {
+        if(exact(e,"ExprBlock")) return statements(fn,static_cast<const ExprBlock *>(e),0,id,depth);
+        // `elif` holds the next conditional without a block of its own.
+        if(depth>128 || !exact(e,"ExprIfThenElse")) return reject("unsupported integer if");
+        return conditional(fn,static_cast<const ExprIfThenElse *>(e),id,depth,
+            [&](uint32_t &) { return reject("integer control flow path without a return"); });
+    }
+    // V9 first; V10 takes what V9 refuses because of its control flow.
+    bool buildPair(const Function *fn) {
+        if(PairExported::buildPair(fn)) return true;
+        const auto b=body(fn);
+        if(!b) return false;
+        nested=true; node_count=0; positions.fill(nullptr); reason=nullptr;
+        uint32_t root;
+        if(!statements(fn,b,0,root,0)) return false;
+        publish(fn,ZDAS_BRIDGE_V10,root);
         return true;
     }
     // Kind and position a packed native status names, or 0 when no node of this record can raise it.

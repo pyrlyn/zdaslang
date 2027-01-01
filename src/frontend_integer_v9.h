@@ -1,9 +1,10 @@
 #ifndef ZDASLANG_FRONTEND_INTEGER_V9_H
 #define ZDASLANG_FRONTEND_INTEGER_V9_H
 #include "frontend_probe_v1.h"
-#include "bridge_v9.h"
+#include "bridge_v10.h"
 enum { ZDAS_INTEGER_CASES_V9 = 100 };
-/* One stock interpreter outcome: a result, or the raise kind with the source
+/* The probe also exports V10 records: V9 operations with nested conditionals.
+ * One stock interpreter outcome: a result, or the raise kind with the source
  * position the interpreter reported (result = 0). */
 typedef struct zdas_eval_pair_i32_v9 {
     int32_t a, b, result;

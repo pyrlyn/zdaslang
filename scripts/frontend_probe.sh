@@ -62,12 +62,13 @@ done
 for mode in division bits; do
     "$out/install/bin/zdaslang-integer-probe" "$mode" "$upstream" "$root/fixtures/integer_semantics.das"
 done
-for mode in int_and int_rotate int_narrow int_wide int_float int_effect int_nested int_call uint_pair; do
+"$out/install/bin/zdaslang-integer-probe" nested "$upstream" "$root/fixtures/integer_nested.das"
+for mode in int_and int_rotate int_narrow int_wide int_float int_effect int_call uint_pair int_and_then int_local int_loop int_after; do
     "$out/install/bin/zdaslang-integer-probe" "$mode" "$upstream" "$root/fixtures/integer_refused.das"
 done
 if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/signed_context_probe.py" "$out/install/bin/zdaslang" "$upstream" "$root/fixtures/signed_scalar.das"
-    PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/integer_context_probe.py" "$out/install/bin/zdaslang" "$upstream" "$root/fixtures/integer_semantics.das" "$root/fixtures/integer_refused.das"
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/integer_context_probe.py" "$out/install/bin/zdaslang" "$upstream" "$root/fixtures/integer_semantics.das" "$root/fixtures/integer_nested.das" "$root/fixtures/integer_refused.das"
 fi
 
 providers=llvm

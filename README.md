@@ -57,7 +57,7 @@ Narrow [source-derived pure AOT feasibility](docs/AOT_PURE_FEASIBILITY.md) now a
 
 [Signed V6 scalar/branch](docs/BRIDGE_V6.md) now verifies I32(I32,I32) wrapping arithmetic and signed/equality comparisons on 416 actual stock boundary cases per provider, plus real Context runner sign ABI. Effects remain refused; no performance claim.
 
-[Integer V9](docs/BRIDGE_V9.md) adds `/ % << >>` and casts between `int` and `uint` to that signature. Results, error texts and error positions match the stock interpreter, including division by zero and `INT_MIN / -1`.
+[Integer V9](docs/BRIDGE_V9.md) adds `/ % << >>` and casts between `int` and `uint` to that signature. Results, error texts and error positions match the stock interpreter, including division by zero and `INT_MIN / -1`. [V10](docs/BRIDGE_V10.md) also takes nested conditionals and early returns.
 
 [Float V7 scalar/branch](docs/BRIDGE_V7.md) adds experimental F32(F32,F32) on tested Apple AArch64 with no fastmath: exact raw-bit stock interpreter parity on ten real analyzed exports ×256 inputs for each provider, and actual Context installs/restores. Division, arbitrary conversion/effects and unsupported predicates remain refused.
 

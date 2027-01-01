@@ -22,7 +22,7 @@ The script runs (and fails if any step fails):
  linked C-host object;
 - pinned static stock Release core/runtime/URI and stock CLI, then the thin
  Release C++ adapter with Context dispatch enabled;
-- actual V1/V2/V3 unsigned, V6 signed and V9 integer exports against stock interpretation and
+- actual V1/V2/V3 unsigned, V6 signed and V9/V10 integer exports against stock interpretation and
  independent oracle in both LLVM and ZJIT, including strict refusal gates;
 - actual stock Context hybrid selection, strict refusal, second-build failure,
  install/invoke/restore and interpreted main checks, specific F32/F64 exact raw
