@@ -41,12 +41,43 @@ Eight distinct seeds are used per process, with one labeled first call (not proc
 Separate report scopes:
 
 1. **Compile-only:** fresh process invocation, AST cache disabled. Raw `-log-compile-time` logs capture actual upstream parse, infer, optimize/macro phase detail independently of timing runs; inspect rather than subtracting unrelated wall times.
-2. **Prepare/first use:** `-dry-run` interpreter and no-cache JIT wall time (including startup and simulation); separate JIT attribution logs include upstream plan/IR/optimization/emit/install timings. In this pin inner emitter timings additionally require `options log_compile_time = true` on the separate logging-only copy and `DAS_LOG_LEVEL=info`; timed source remains unchanged. Whole-process executable durations and first kernel timings are separately retained. `-jit-no-cache` is an in-memory baseline, not stock default cached DLL warm-start; later add explicit cache-hit, miss and edit/revert scenarios with proven cache provenance.
+2. **Prepare/first use:** `-dry-run` interpreter and no-cache JIT wall time (including startup and simulation); separate JIT attribution logs include upstream plan/IR/optimization/emit/install timings. In this pin inner emitter timings additionally require `options log_compile_time = true` on the separate logging-only copy and `DAS_LOG_LEVEL=info`; timed source remains unchanged. Whole-process executable durations and first kernel timings are separately retained. `-jit-no-cache` is an in-memory baseline, not stock default cached DLL warm-start; [[#Cached starts, edits and a larger workload]] covers those.
 3. **Warm execution:** one process, seven samples per kernel plus first call, median stored; same workload, independent correctness for every sample. C `-lib` host measures outside the C ABI (includes its context call), other tiers use the same timer inside Daslang. Keep these boundaries labeled rather than interpreting call overhead as backend speed.
 4. **AOT build:** each trial fresh output path, upstream direct `-exe` and `-lib` at LLVM O3; C `-lib` host compile/link separate; stock `-ctx` C++ generation, CMake configure and fresh C++ host/generated translation-unit compile+link separately measured. Prebuilt stock tool/runtime build excluded, analogous to already installed compiler overhead.
 5. **Output size:** each executable/shared library/generated header/source/host gets file bytes and SHA-256; linked dependencies and upstream runtime library bytes recorded separately. File size is not deployment footprint, debug sections, RSS, or machine code size; collect self-contained dependency packages separately before making relative claims.
 
 The harness preserves raw logs/artifacts and incremental JSON for each successful/failed command. It uses a new scratch output directory, no global caches are flushed; rotating process order reduces but does not eliminate thermal or shared-machine noise. Timings without complete correctness/dispatch gate are **not** results. Release stock cold-start vs cached DLL or `-lib` vs static executable must be labeled, not conflated. One smoke trial validates the harness; at least three paired trials plus spread (preferably 10+ on idle hardware) for useful performance decisions. Repeat on native Linux/macOS x86-64/arm64 as available before portability claims.
+
+## Cached starts, edits and a larger workload
+
+`stock_tiers.py` runs the JIT without its DLL cache. `stock_cache.py` takes the same build and measures the default path, in which the JIT writes a DLL named by its content to `.cache/daslang/` under the working directory. **It has no results yet:** they need a quiet machine with the Release build and LLVM 22.1.x.
+
+```sh
+python3 benchmarks/stock_cache.py --upstream "$ROOT" --build "$BUILD" \
+  --out /absolute/new/cache-output --trials 3 \
+  --llvm-runtime-dir /existing/llvm22/lib
+```
+
+Each sequence has a new directory, so it starts with an empty cache and touches no other one. All runs of a sequence use the same source path, because upstream derives the cache folder from it.
+
+| Step | Source | DLL cache must |
+|---|---|---|
+| `cold` | original | miss |
+| `warm` | original | hit |
+| `edit` | one constant changed | miss |
+| `edit-warm` | the same edit | hit |
+| `revert` | original again | hit the first DLL |
+
+- **Provenance.** The harness compares the DLL files before and after each run. A miss is exactly one new file with all others kept. A hit is no change in name, content or modification time. Anything else stops the run. One untimed `proof-*` sequence per workload also turns on upstream's info log and requires that it names the same event and the same DLL.
+- **Object cache.** After an edit upstream links unchanged modules from a per-module object cache, which is on by default. The proof rows record how many partitions came from it.
+- **Stale code.** The edit changes the checksums, so code from the wrong DLL fails the independent Python oracle.
+- **Cache policies.** `dll` turns the AST module cache off and isolates the DLL cache. `dll-ast` uses both, as the stock tool does without flags. The harness does not prove AST cache hits.
+- **Workloads.** `kernels` is `scalar_branch.das`. `large` is generated by `large_workload.py`: 8 modules with 264 functions in about 3,400 lines (integer recurrences, branches, arrays and a struct), each result checked by its oracle. The edit changes one constant in one module.
+- **Uncached lanes.** Every trial also runs both workloads in the in-memory JIT and in the interpreter.
+- **Self-tests.** After the timed runs, upstream's `tests/language` and `tests/jit_tests` run as correctness probes, interpreted and with `-jit`. `report.json` lists the exit code, the counts and the names of failed tests. A failure there is a result and does not stop the harness. Choose other paths with `--self-test`.
+- **Machine.** `report.json` holds the CPU, the number of logical CPUs and the load average before and after the timed runs. Discard a report whose load shows competing work.
+
+The OS page cache is not flushed, so `cold` means an empty Daslang cache and not a cold disk.
 
 ## Verified stock Release results, 2026-12-03
 
