@@ -47,7 +47,7 @@ if "run_benchmark" in code:
 else:
     edited = large_workload.sources(True)["zdas_large_m7.das"] in code
     for (module, batch), value in large_workload.expected(edited).items():
-        print("ZDAS_LARGE|%d|%d|%d|%d" % (module, batch, batch + 1, value))
+        print("ZDAS_LARGE|%d|%d|%d|%#x" % (module, batch, batch + 1, value))
 '''
 
 
@@ -164,7 +164,7 @@ class EventTest(unittest.TestCase):
 class LargeWorkloadTest(unittest.TestCase):
     def rows(self, edit=False):
         return "ZDAS_TIER|true|true\n" + "\n".join(
-            f"ZDAS_LARGE|{m}|{b}|{b + 1}|{value}" for (m, b), value in large_workload.expected(edit).items())
+            f"ZDAS_LARGE|{m}|{b}|{b + 1}|{value:#x}" for (m, b), value in large_workload.expected(edit).items())
 
     def test_size_and_shape(self):
         files = large_workload.sources()

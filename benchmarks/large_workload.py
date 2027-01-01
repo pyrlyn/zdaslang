@@ -16,7 +16,8 @@ MODULES, FUNCTIONS, STEPS, BATCHES = 8, 32, 200, 4
 MASK = (1 << 32) - 1
 SHAPES = ("recurrence", "branch", "array", "struct")
 MAIN = "zdas_large_main.das"
-PATTERN = re.compile(r"^ZDAS_LARGE\|(\d+)\|(\d+)\|(\d+)\|(\d+)$")
+# Daslang prints an unsigned value in hexadecimal.
+PATTERN = re.compile(r"^ZDAS_LARGE\|(\d+)\|(\d+)\|(\d+)\|(0x[0-9a-f]+)$")
 
 BODIES = {
     "recurrence": """    var acc = seed
@@ -149,7 +150,7 @@ def validate(text, required_tier=None, edit=False):
         match = PATTERN.fullmatch(line)
         if not match:
             raise ValueError(f"malformed large workload row: {line}")
-        module, batch, nanoseconds, checksum = map(int, match.groups())
+        module, batch, nanoseconds, checksum = (int(field, 0) for field in match.groups())
         if (module, batch) in elapsed or table.get((module, batch)) != checksum:
             raise ValueError(f"invalid/duplicate checksum: {line}; expected {table.get((module, batch))}")
         elapsed[module, batch] = nanoseconds
