@@ -24,6 +24,7 @@
 #include <exception>
 #include <chrono>
 #include <cstdlib>
+#include <string>
 #include <type_traits>
 
 namespace {
@@ -275,18 +276,130 @@ struct Exported {
     }
 };
 
+// Shared by the V6 to V9 producers: two parameters of one scalar type and a body that is one return
+// or one lazy conditional. `Self` gives the exact types, the operators and the stock oracle.
+template<class Self> struct PairExported : Exported {
+    std::string refusal; // owns the text behind `reason`, so a producer is never copied
+    PairExported()=default;
+    PairExported(const PairExported &)=delete;
+    PairExported &operator=(const PairExported &)=delete;
+
+    bool refuse(const char *before,const char *after) {
+        refusal=std::string(before)+Self::label+after;
+        return reject(refusal.c_str());
+    }
+    bool param(const Function *fn,const ExprVar *v,uint32_t &id) {
+        if(!Self::pair_type(v->type,true) || !v->argument || v->local || v->block ||
+                v->write || v->underClone || v->argumentIndex<0) return refuse("not a plain "," argument read");
+        const auto idx=uint32_t(v->argumentIndex);
+        if(idx>=fn->arguments.size() || v->variable!=fn->arguments[idx] || !Self::pair_type(fn->arguments[idx]->type))
+            return refuse(""," argument identity/type mismatch");
+        return append(v,ZDAS_OP_PARAM,idx,0,0,id,Self::type_tag);
+    }
+    // Argument reads are the same for every version; `Self::value` takes the other kinds.
+    bool expr(const Function *fn,const Expression *e,uint32_t &id,unsigned depth=0) {
+        if(depth>128 || !e) return refuse(""," expression missing/depth limit");
+        if(exact(e,"ExprVar")) {
+            const auto v=static_cast<const ExprVar *>(e);
+            if(e->type && e->type->ref && !v->r2v) return refuse("unconverted "," lvalue");
+            return param(fn,v,id);
+        }
+        if(!Self::value_type(e->type)) return refuse("expression is not "," by value");
+        if(exact(e,"ExprRef2Value")) {
+            const auto v=static_cast<const ExprRef2Value *>(e);
+            if(!exact(v->subexpr,"ExprVar")) return refuse(""," non-argument reference");
+            return param(fn,static_cast<const ExprVar *>(v->subexpr),id);
+        }
+        return static_cast<Self *>(this)->value(fn,e,id,depth);
+    }
+    // `code` is the resolved operator of `b`, both operands first in stock evaluation order.
+    bool operation(const Function *fn,const ExprOp2 *b,uint32_t code,uint32_t type,uint32_t &id,unsigned depth) {
+        uint32_t lhs,rhs;
+        return expr(fn,b->left,lhs,depth+1) && expr(fn,b->right,rhs,depth+1) && append(b,code,lhs,rhs,0,id,type);
+    }
+    bool branch(const Function *fn,const Expression *source,const Expression *condition,
+            const Expression *yes,const Expression *no,uint32_t &id) {
+        if(!exact(condition,"ExprOp2") || !bool_type(condition->type)) return refuse("unsupported "," predicate");
+        const auto cmp=static_cast<const ExprOp2 *>(condition);
+        const auto code=Self::comparison(cmp);
+        if(!code) return refuse("unrecognized resolved "," comparison");
+        uint32_t cond,y,n;
+        if(!operation(fn,cmp,code,ZDAS_TYPE_BOOL,cond,0) || !expr(fn,yes,y) || !expr(fn,no,n)) return false;
+        return append(source,Self::if_op,cond,y,n,id,Self::type_tag);
+    }
+    bool buildPair(const Function *fn) {
+        if(!fn || !fn->exports || fn->builtIn || fn->generator || fn->lambda || fn->isClassMethod ||
+                fn->copyOnReturn || fn->moveOnReturn || fn->hasObservableEffects() || (!Self::may_raise && fn->mayRaise()) ||
+                fn->arguments.size()!=2 || !Self::pair_type(fn->result) || !Self::pair_type(fn->arguments[0]->type) ||
+                !Self::pair_type(fn->arguments[1]->type)) return refuse("unsupported "," signature/effects");
+        if(!exact(fn->body,"ExprBlock")) return refuse(""," body not block");
+        const auto b=static_cast<const ExprBlock *>(fn->body);
+        if(b->list.size()!=1 || !b->finalList.empty() || !b->arguments.empty() ||
+                b->isClosure || b->copyOnReturn || b->moveOnReturn) return refuse("unsupported "," block");
+        uint32_t root;
+        const auto first=b->list[0];
+        if(const auto ret=singleReturn(first)) {
+            if(exact(ret->subexpr,"ExprOp3")) {
+                const auto tern=static_cast<const ExprOp3 *>(ret->subexpr);
+                if(tern->op!="?" || tern->func || !Self::pair_type(tern->type)) return refuse("unsupported "," conditional");
+                if(!branch(fn,tern,tern->subexpr,tern->left,tern->right,root)) return false;
+            } else if(!expr(fn,ret->subexpr,root)) return false;
+        } else if(exact(first,"ExprIfThenElse")) {
+            const auto cond=static_cast<const ExprIfThenElse *>(first);
+            const auto yes=singleReturn(cond->if_true),no=singleReturn(cond->if_false);
+            if(cond->isStatic || !yes || !no) return refuse("unsupported "," if");
+            if(!branch(fn,cond,cond->cond,yes->subexpr,no->subexpr,root)) return false;
+        } else return refuse("unsupported "," body");
+        parameter_types={Self::type_tag,Self::type_tag};
+        snapshot={Self::version,uint32_t(sizeof(zdas_function_v1)),Self::type_tag,2,node_count,root,0,0,
+            fn->getMangledNameHash(),parameter_types.data(),nodes.data()};
+        return true;
+    }
+    template<class T> bool interpreted(SimFunction *fn,ModuleGroup &modules) {
+        return (fn && !fn->aotFunction && !fn->jitFunction && !fn->aot && !fn->jit && fn->code &&
+            verifyCall<T,T,T>(fn->debugInfo,modules)) || refuse("stock "," signature unavailable");
+    }
+};
+
+template<class Item,class Consumer> int compile_pair_probe(const char *script,const char *const *names,uint32_t count,
+        Consumer consume,void *user,char *diag,size_t cap) {
+    const auto fail=[&](const char *why,const char *fallback,int status) {
+        diagnostic(diag,cap,why?why:(std::string(Item::label)+fallback).c_str()); return status;
+    };
+    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
+    const auto program=compileDaScript(script,access,logs,modules);
+    if(!program || program->failed())
+        return fail(program && !program->errors.empty()?program->errors[0].what.c_str():nullptr," compile failed",ZDAS_FRONTEND_COMPILE_FAILED);
+    std::vector<Item> items(count);
+    for(uint32_t i=0;i<count;++i) {
+        auto fn=program->getThisModule()->findUniqueFunction(names[i]);
+        if(!fn || fn->module!=program->getThisModule() || fn->name!=names[i] || !items[i].buildPair(fn))
+            return fail(items[i].reason," export missing",ZDAS_FRONTEND_EXPORT_REFUSED);
+    }
+    Context ctx(program->getContextStackSize());
+    if(!simulateProgram(program,ctx,logs)) return fail(nullptr," stock simulation failed",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    for(uint32_t i=0;i<count;++i) {
+        bool unique=false;
+        auto fn=ctx.findFunction(names[i],unique);
+        if(!unique || !items[i].stockOracle(ctx,modules,fn))
+            return fail(items[i].reason," stock function missing",ZDAS_FRONTEND_INTERPRETER_FAILED);
+    }
+    for(uint32_t i=0;i<count;++i)
+        if(consume(user,names[i],&items[i].snapshot,items[i].samples.data(),uint32_t(items[i].samples.size())))
+            return fail(nullptr," native consumer failed",ZDAS_FRONTEND_CONSUMER_FAILED);
+    diagnostic(diag,cap,"OK");return ZDAS_FRONTEND_OK;
+}
+
 // Explicit signed V6 producer. Pinned CMakeCommon signed arithmetic wrap,
 // exact builtins and stock oracle; no division/modulo or arbitrary effects.
-struct SignedExported : Exported {
-    std::array<zdas_eval_pair_i32_v6,ZDAS_FRONTEND_CASES_V1> signed_cases{};
-    bool param(const Function *fn,const ExprVar *v,uint32_t &id) {
-        if(!int_type(v->type,true) || !v->argument || v->local || v->block ||
-                v->write || v->underClone || v->argumentIndex<0) return reject("not a plain signed argument read");
-        const auto idx=uint32_t(v->argumentIndex);
-        if(idx>=fn->arguments.size() || v->variable!=fn->arguments[idx] || !int_type(fn->arguments[idx]->type))
-            return reject("signed argument identity/type mismatch");
-        return append(v,ZDAS_OP_PARAM,idx,0,0,id,ZDAS_TYPE_I32);
-    }
+struct SignedExported : PairExported<SignedExported> {
+    static constexpr const char *label="signed";
+    static constexpr uint32_t type_tag=ZDAS_TYPE_I32,version=ZDAS_BRIDGE_V6,if_op=ZDAS_OP_IF_I32;
+    static constexpr bool may_raise=false;
+    std::array<zdas_eval_pair_i32_v6,ZDAS_FRONTEND_CASES_V1> samples{};
+    static bool pair_type(const TypeDecl *type,bool allow_lvalue=false) { return int_type(type,allow_lvalue); }
+    static bool value_type(const TypeDecl *type) { return int_type(type); }
+    static uint32_t comparison(const ExprOp2 *expr) { return op(expr,true); }
     static uint32_t op(const ExprOp2 *expr,bool comparison) {
         const auto fn=expr->func;
         if(!fn || fn->module!=Module::require("$") || !fn->builtIn || !fn->policyBased ||
@@ -308,125 +421,39 @@ struct SignedExported : Exported {
         }
         return 0;
     }
-    bool expr(const Function *fn,const Expression *e,uint32_t &id,unsigned depth=0) {
-        if(depth>128 || !e) return reject("signed expression missing/depth limit");
-        if(exact(e,"ExprVar")) {
-            const auto v=static_cast<const ExprVar *>(e);
-            if(e->type && e->type->ref && !v->r2v) return reject("unconverted signed lvalue");
-            return param(fn,v,id);
-        }
-        if(!int_type(e->type)) return reject("expression is not signed i32 by value");
-        if(exact(e,"ExprRef2Value")) {
-            const auto v=static_cast<const ExprRef2Value *>(e);
-            if(!exact(v->subexpr,"ExprVar")) return reject("signed non-argument reference");
-            return param(fn,static_cast<const ExprVar *>(v->subexpr),id);
-        }
+    bool value(const Function *fn,const Expression *e,uint32_t &id,unsigned depth) {
         if(exact(e,"ExprConstInt"))
-            return append(e,ZDAS_OP_CONST_I32,0,0,uint32_t(static_cast<const ExprConstInt *>(e)->getValue()),id,ZDAS_TYPE_I32);
-        if(exact(e,"ExprOp2")) {
-            const auto b=static_cast<const ExprOp2 *>(e);
-            const auto code=op(b,false);
-            uint32_t lhs,rhs;
-            if(!code) return reject("unrecognized resolved signed arithmetic builtin");
-            if(!expr(fn,b->left,lhs,depth+1) || !expr(fn,b->right,rhs,depth+1)) return false;
-            return append(e,code,lhs,rhs,0,id,ZDAS_TYPE_I32);
-        }
-        return reject("unsupported signed expression kind");
+            return append(e,ZDAS_OP_CONST_I32,0,0,uint32_t(static_cast<const ExprConstInt *>(e)->getValue()),id,type_tag);
+        if(!exact(e,"ExprOp2")) return reject("unsupported signed expression kind");
+        const auto b=static_cast<const ExprOp2 *>(e);
+        const auto code=op(b,false);
+        if(!code) return reject("unrecognized resolved signed arithmetic builtin");
+        return operation(fn,b,code,type_tag,id,depth);
     }
-    bool branch(const Function *fn,const Expression *source,const Expression *condition,
-            const Expression *yes,const Expression *no,uint32_t &id) {
-        if(!exact(condition,"ExprOp2") || !bool_type(condition->type)) return reject("unsupported signed predicate");
-        const auto cmp=static_cast<const ExprOp2 *>(condition);
-        const auto code=op(cmp,true);
-        if(!code) return reject("unrecognized resolved signed comparison");
-        uint32_t lhs,rhs,cond,y,n;
-        if(!expr(fn,cmp->left,lhs) || !expr(fn,cmp->right,rhs) ||
-                !append(condition,code,lhs,rhs,0,cond,ZDAS_TYPE_BOOL) ||
-                !expr(fn,yes,y) || !expr(fn,no,n)) return false;
-        return append(source,ZDAS_OP_IF_I32,cond,y,n,id,ZDAS_TYPE_I32);
-    }
-    bool buildSigned(const Function *fn) {
-        if(!fn || !fn->exports || fn->builtIn || fn->generator || fn->lambda || fn->isClassMethod ||
-                fn->copyOnReturn || fn->moveOnReturn || fn->hasObservableEffects() || fn->mayRaise() ||
-                fn->arguments.size()!=2 || !int_type(fn->result) || !int_type(fn->arguments[0]->type) ||
-                !int_type(fn->arguments[1]->type)) return reject("unsupported signed signature/effects");
-        if(!exact(fn->body,"ExprBlock")) return reject("signed body not block");
-        const auto b=static_cast<const ExprBlock *>(fn->body);
-        if(b->list.size()!=1 || !b->finalList.empty() || !b->arguments.empty() ||
-                b->isClosure || b->copyOnReturn || b->moveOnReturn) return reject("unsupported signed block");
-        uint32_t root;
-        const auto first=b->list[0];
-        if(const auto ret=singleReturn(first)) {
-            if(exact(ret->subexpr,"ExprOp3")) {
-                const auto tern=static_cast<const ExprOp3 *>(ret->subexpr);
-                if(tern->op!="?" || tern->func || !int_type(tern->type) ||
-                        !branch(fn,tern,tern->subexpr,tern->left,tern->right,root)) return reject(reason?reason:"unsupported signed conditional");
-            } else if(!expr(fn,ret->subexpr,root)) return false;
-        } else if(exact(first,"ExprIfThenElse")) {
-            const auto cond=static_cast<const ExprIfThenElse *>(first);
-            const auto yes=singleReturn(cond->if_true),no=singleReturn(cond->if_false);
-            if(cond->isStatic || !yes || !no || !branch(fn,cond,cond->cond,yes->subexpr,no->subexpr,root))
-                return reject(reason?reason:"unsupported signed if");
-        } else return reject("unsupported signed body");
-        parameter_types={ZDAS_TYPE_I32,ZDAS_TYPE_I32};
-        snapshot={ZDAS_BRIDGE_V6,uint32_t(sizeof(zdas_function_v1)),ZDAS_TYPE_I32,2,node_count,root,0,0,
-            fn->getMangledNameHash(),parameter_types.data(),nodes.data()};
-        return true;
-    }
-    bool signedOracle(Context &ctx,ModuleGroup &modules,SimFunction *fn) {
-        if(!fn || fn->aotFunction || fn->jitFunction || fn->aot || fn->jit || !fn->code ||
-                !verifyCall<int32_t,int32_t,int32_t>(fn->debugInfo,modules)) return reject("stock signed signature unavailable");
+    bool stockOracle(Context &ctx,ModuleGroup &modules,SimFunction *fn) {
+        if(!interpreted<int32_t>(fn,modules)) return false;
         uint32_t i=0;
         const auto eval=[&](int32_t a,int32_t b){
             vec4f args[2]{cast<int32_t>::from(a),cast<int32_t>::from(b)};
             const auto value=ctx.evalWithCatch(fn,args);
             if(ctx.getException()) return false;
-            signed_cases[i++]={a,b,cast<int32_t>::to(value)};
+            samples[i++]={a,b,cast<int32_t>::to(value)};
             return true;
         };
         if(!eval(40,-2) || !eval(-7,13) || !eval(INT32_MAX,2)) return reject("stock signed panic");
         const int32_t edges[]{INT32_MIN,INT32_MIN+1,-1,0,1,INT32_MAX-1,INT32_MAX};
         for(auto a:edges)for(auto b:edges)if(!eval(a,b))return reject("stock signed boundary panic");
-        return i==signed_cases.size();
+        return i==samples.size();
     }
 };
 
-int compile_signed_probe(const char *script,const char *const *names,uint32_t count,
-        zdas_signed_consumer_v6 consume,void *user,char *diag,size_t cap) {
-    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
-    const auto program=compileDaScript(script,access,logs,modules);
-    if(!program || program->failed()) {
-        diagnostic(diag,cap,program && !program->errors.empty()?program->errors[0].what.c_str():"signed compile failed");
-        return ZDAS_FRONTEND_COMPILE_FAILED;
-    }
-    std::array<SignedExported,ZDAS_MAX_PARAMS_V1> items;
-    for(uint32_t i=0;i<count;++i) {
-        auto fn=program->getThisModule()->findUniqueFunction(names[i]);
-        if(!fn || fn->module!=program->getThisModule() || fn->name!=names[i] || !items[i].buildSigned(fn)) {
-            diagnostic(diag,cap,items[i].reason?items[i].reason:"missing signed export");
-            return ZDAS_FRONTEND_EXPORT_REFUSED;
-        }
-    }
-    Context ctx(program->getContextStackSize());
-    if(!simulateProgram(program,ctx,logs)) { diagnostic(diag,cap,"signed stock simulation failed"); return ZDAS_FRONTEND_INTERPRETER_FAILED; }
-    for(uint32_t i=0;i<count;++i) {
-        bool unique=false;
-        auto fn=ctx.findFunction(names[i],unique);
-        if(!unique || !items[i].signedOracle(ctx,modules,fn)) {
-            diagnostic(diag,cap,items[i].reason); return ZDAS_FRONTEND_INTERPRETER_FAILED;
-        }
-    }
-    for(uint32_t i=0;i<count;++i)
-        if(consume(user,names[i],&items[i].snapshot,items[i].signed_cases.data(),uint32_t(items[i].signed_cases.size()))) {
-            diagnostic(diag,cap,"signed native consumer failed");return ZDAS_FRONTEND_CONSUMER_FAILED;
-        }
-    diagnostic(diag,cap,"OK");return ZDAS_FRONTEND_OK;
-}
-
 // V9 producer: I32(I32,I32) whose body may divide, take a remainder, shift and cast between int
 // and uint. Raise kinds and positions come from the stock interpreter, never from this file.
-struct IntegerExported : Exported {
-    std::array<zdas_eval_pair_i32_v9,ZDAS_INTEGER_CASES_V9> integer_cases{};
+struct IntegerExported : PairExported<IntegerExported> {
+    static constexpr const char *label="integer";
+    static constexpr uint32_t type_tag=ZDAS_TYPE_I32,version=ZDAS_BRIDGE_V9,if_op=ZDAS_OP_IF_I32;
+    static constexpr bool may_raise=true;
+    std::array<zdas_eval_pair_i32_v9,ZDAS_INTEGER_CASES_V9> samples{};
     // Position the stock node reports when it raises, by node id.
     std::array<const LineInfo *,ZDAS_MAX_NODES_V1> positions{};
 
@@ -437,13 +464,11 @@ struct IntegerExported : Exported {
         return kind==ZDAS_RAISE_DIV_ZERO?"division by zero":kind==ZDAS_RAISE_DIV_OVERFLOW?"division overflow":
             kind==ZDAS_RAISE_MOD_ZERO?"division by zero in modulo":nullptr;
     }
-    bool param(const Function *fn,const ExprVar *v,uint32_t &id) {
-        if(!int_type(v->type,true) || !v->argument || v->local || v->block ||
-                v->write || v->underClone || v->argumentIndex<0) return reject("not a plain int argument read");
-        const auto idx=uint32_t(v->argumentIndex);
-        if(idx>=fn->arguments.size() || v->variable!=fn->arguments[idx] || !int_type(fn->arguments[idx]->type))
-            return reject("int argument identity/type mismatch");
-        return append(v,ZDAS_OP_PARAM,idx,0,0,id,ZDAS_TYPE_I32);
+    static bool pair_type(const TypeDecl *type,bool allow_lvalue=false) { return int_type(type,allow_lvalue); }
+    static bool value_type(const TypeDecl *type) { return tag(type)!=0; }
+    static uint32_t comparison(const ExprOp2 *expr) {
+        const auto type=expr->left?tag(expr->left->type,true):0;
+        return type?op(expr,type,true):0;
     }
     // Resolved operator of `type` operands, 0 when V9 does not know it. Only / and % may raise.
     static uint32_t op(const ExprOp2 *expr,uint32_t type,bool comparison) {
@@ -484,81 +509,24 @@ struct IntegerExported : Exported {
             fn->getAotBasicName()==(to_int?"int32_t":"uint32_t") && tag(fn->result)==to &&
             tag(fn->arguments[0]->type)==(to_int?ZDAS_TYPE_U32:ZDAS_TYPE_I32);
     }
-    bool expr(const Function *fn,const Expression *e,uint32_t &id,unsigned depth=0) {
-        if(depth>128 || !e) return reject("integer expression missing/depth limit");
-        if(exact(e,"ExprVar")) {
-            const auto v=static_cast<const ExprVar *>(e);
-            if(e->type && e->type->ref && !v->r2v) return reject("unconverted int lvalue");
-            return param(fn,v,id);
-        }
-        const auto type=tag(e->type);
-        if(!type) return reject("expression is not int or uint by value");
-        if(exact(e,"ExprRef2Value")) {
-            const auto v=static_cast<const ExprRef2Value *>(e);
-            if(!exact(v->subexpr,"ExprVar")) return reject("int non-argument reference");
-            return param(fn,static_cast<const ExprVar *>(v->subexpr),id);
-        }
+    bool value(const Function *fn,const Expression *e,uint32_t &id,unsigned depth) {
         if(exact(e,"ExprConstInt"))
             return append(e,ZDAS_OP_CONST_I32,0,0,uint32_t(static_cast<const ExprConstInt *>(e)->getValue()),id,ZDAS_TYPE_I32);
         if(exact(e,"ExprConstUInt"))
             return append(e,ZDAS_OP_CONST_U32,0,0,static_cast<const ExprConstUInt *>(e)->getValue(),id,ZDAS_TYPE_U32);
+        const auto type=tag(e->type);
         if(exact(e,"ExprCall")) {
             const auto call=static_cast<const ExprCall *>(e);
-            uint32_t value;
+            uint32_t operand;
             if(!cast_call(call,type)) return reject("call is not a cast between int and uint");
-            return expr(fn,call->arguments[0],value,depth+1) && append(e,ZDAS_OP_CAST,value,0,0,id,type);
+            return expr(fn,call->arguments[0],operand,depth+1) && append(e,ZDAS_OP_CAST,operand,0,0,id,type);
         }
-        if(exact(e,"ExprOp2")) {
-            const auto b=static_cast<const ExprOp2 *>(e);
-            const auto code=op(b,type,false);
-            uint32_t lhs,rhs;
-            if(!code) return reject("integer operator is not one of + - * / % << >>");
-            if(!expr(fn,b->left,lhs,depth+1) || !expr(fn,b->right,rhs,depth+1) ||
-                    !append(e,code,lhs,rhs,0,id,type)) return false;
-            positions[id]=&b->at;
-            return true;
-        }
-        return reject("unsupported integer expression kind");
-    }
-    bool branch(const Function *fn,const Expression *source,const Expression *condition,
-            const Expression *yes,const Expression *no,uint32_t &id) {
-        if(!exact(condition,"ExprOp2") || !bool_type(condition->type)) return reject("unsupported integer predicate");
-        const auto cmp=static_cast<const ExprOp2 *>(condition);
-        const auto type=cmp->left?tag(cmp->left->type,true):0;
-        const auto code=type?op(cmp,type,true):0;
-        if(!code) return reject("unrecognized resolved integer comparison");
-        uint32_t lhs,rhs,cond,y,n;
-        if(!expr(fn,cmp->left,lhs) || !expr(fn,cmp->right,rhs) ||
-                !append(condition,code,lhs,rhs,0,cond,ZDAS_TYPE_BOOL) ||
-                !expr(fn,yes,y) || !expr(fn,no,n)) return false;
-        return append(source,ZDAS_OP_IF_I32,cond,y,n,id,ZDAS_TYPE_I32);
-    }
-    bool buildInteger(const Function *fn) {
-        if(!fn || !fn->exports || fn->builtIn || fn->generator || fn->lambda || fn->isClassMethod ||
-                fn->copyOnReturn || fn->moveOnReturn || fn->hasObservableEffects() ||
-                fn->arguments.size()!=2 || !int_type(fn->result) || !int_type(fn->arguments[0]->type) ||
-                !int_type(fn->arguments[1]->type)) return reject("unsupported integer signature/effects");
-        if(!exact(fn->body,"ExprBlock")) return reject("integer body not block");
-        const auto b=static_cast<const ExprBlock *>(fn->body);
-        if(b->list.size()!=1 || !b->finalList.empty() || !b->arguments.empty() ||
-                b->isClosure || b->copyOnReturn || b->moveOnReturn) return reject("unsupported integer block");
-        uint32_t root;
-        const auto first=b->list[0];
-        if(const auto ret=singleReturn(first)) {
-            if(exact(ret->subexpr,"ExprOp3")) {
-                const auto tern=static_cast<const ExprOp3 *>(ret->subexpr);
-                if(tern->op!="?" || tern->func || !int_type(tern->type) ||
-                        !branch(fn,tern,tern->subexpr,tern->left,tern->right,root)) return reject(reason?reason:"unsupported integer conditional");
-            } else if(!expr(fn,ret->subexpr,root)) return false;
-        } else if(exact(first,"ExprIfThenElse")) {
-            const auto cond=static_cast<const ExprIfThenElse *>(first);
-            const auto yes=singleReturn(cond->if_true),no=singleReturn(cond->if_false);
-            if(cond->isStatic || !yes || !no || !branch(fn,cond,cond->cond,yes->subexpr,no->subexpr,root))
-                return reject(reason?reason:"unsupported integer if");
-        } else return reject("unsupported integer body");
-        parameter_types={ZDAS_TYPE_I32,ZDAS_TYPE_I32};
-        snapshot={ZDAS_BRIDGE_V9,uint32_t(sizeof(zdas_function_v1)),ZDAS_TYPE_I32,2,node_count,root,0,0,
-            fn->getMangledNameHash(),parameter_types.data(),nodes.data()};
+        if(!exact(e,"ExprOp2")) return reject("unsupported integer expression kind");
+        const auto b=static_cast<const ExprOp2 *>(e);
+        const auto code=op(b,type,false);
+        if(!code) return reject("integer operator is not one of + - * / % << >>");
+        if(!operation(fn,b,code,type,id,depth)) return false;
+        positions[id]=&b->at;
         return true;
     }
     // Kind and position a packed native status names, or 0 when no node of this record can raise it.
@@ -572,15 +540,14 @@ struct IntegerExported : Exported {
         at=positions[id];
         return kind;
     }
-    bool integerOracle(Context &ctx,ModuleGroup &modules,SimFunction *fn) {
-        if(!fn || fn->aotFunction || fn->jitFunction || fn->aot || fn->jit || !fn->code ||
-                !verifyCall<int32_t,int32_t,int32_t>(fn->debugInfo,modules)) return reject("stock integer signature unavailable");
+    bool stockOracle(Context &ctx,ModuleGroup &modules,SimFunction *fn) {
+        if(!interpreted<int32_t>(fn,modules)) return false;
         const int32_t edges[]{INT32_MIN,INT32_MIN+1,-32,-7,-1,0,1,5,33,INT32_MAX};
         uint32_t i=0;
         for(auto a:edges)for(auto b:edges) {
             vec4f args[2]{cast<int32_t>::from(a),cast<int32_t>::from(b)};
             const auto value=ctx.evalWithCatch(fn,args);
-            auto &sample=integer_cases[i++];
+            auto &sample=samples[i++];
             sample={a,b,0,ZDAS_RAISE_NONE,0,0};
             const auto error=ctx.getException();
             if(!error) { sample.result=cast<int32_t>::to(value); continue; }
@@ -591,43 +558,13 @@ struct IntegerExported : Exported {
             ctx.clearException();
             if(!sample.raise) return reject("stock integer function raised an unknown error");
         }
-        return i==integer_cases.size();
+        return i==samples.size();
     }
 };
 
-int compile_integer_probe(const char *script,const char *const *names,uint32_t count,
-        zdas_integer_consumer_v9 consume,void *user,char *diag,size_t cap) {
-    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
-    const auto program=compileDaScript(script,access,logs,modules);
-    if(!program || program->failed()) {
-        diagnostic(diag,cap,program && !program->errors.empty()?program->errors[0].what.c_str():"integer compile failed");
-        return ZDAS_FRONTEND_COMPILE_FAILED;
-    }
-    std::vector<IntegerExported> items(count);
-    for(uint32_t i=0;i<count;++i) {
-        auto fn=program->getThisModule()->findUniqueFunction(names[i]);
-        if(!fn || fn->module!=program->getThisModule() || fn->name!=names[i] || !items[i].buildInteger(fn)) {
-            diagnostic(diag,cap,items[i].reason?items[i].reason:"missing integer export");
-            return ZDAS_FRONTEND_EXPORT_REFUSED;
-        }
-    }
-    Context ctx(program->getContextStackSize());
-    if(!simulateProgram(program,ctx,logs)) { diagnostic(diag,cap,"integer stock simulation failed"); return ZDAS_FRONTEND_INTERPRETER_FAILED; }
-    for(uint32_t i=0;i<count;++i) {
-        bool unique=false;
-        auto fn=ctx.findFunction(names[i],unique);
-        if(!unique || !items[i].integerOracle(ctx,modules,fn)) {
-            diagnostic(diag,cap,items[i].reason); return ZDAS_FRONTEND_INTERPRETER_FAILED;
-        }
-    }
-    for(uint32_t i=0;i<count;++i)
-        if(consume(user,names[i],&items[i].snapshot,items[i].integer_cases.data(),uint32_t(items[i].integer_cases.size()))) {
-            diagnostic(diag,cap,"integer native consumer failed");return ZDAS_FRONTEND_CONSUMER_FAILED;
-        }
-    diagnostic(diag,cap,"OK");return ZDAS_FRONTEND_OK;
-}
-
-template<class FP> struct FpExported : Exported {
+template<class FP> struct FpExported : PairExported<FpExported<FP>> {
+    static constexpr const char *label = "float";
+    static constexpr bool may_raise = false;
     static constexpr bool is32 = std::is_same_v<FP,float>;
     using Bits = std::conditional_t<is32,uint32_t,uint64_t>;
     using Case = std::conditional_t<is32,zdas_eval_pair_f32_v7,zdas_eval_pair_f64_v8>;
@@ -635,7 +572,7 @@ template<class FP> struct FpExported : Exported {
     static constexpr uint32_t version = is32?ZDAS_BRIDGE_V7:ZDAS_BRIDGE_V8;
     static constexpr uint32_t const_op = is32?ZDAS_OP_CONST_F32:ZDAS_OP_CONST_F64;
     static constexpr uint32_t if_op = is32?ZDAS_OP_IF_F32:ZDAS_OP_IF_F64;
-    static bool fp_type(const TypeDecl *t,bool allow=false) {
+    static bool pair_type(const TypeDecl *t,bool allow=false) {
         if constexpr(is32) return float_type(t,allow);
         else return double_type(t,allow);
     }
@@ -647,21 +584,15 @@ template<class FP> struct FpExported : Exported {
         if constexpr(is32) return from_float_bits(u);
         else return from_double_bits(u);
     }
-    std::array<Case,256> float_cases{};
-    bool param(const Function *fn,const ExprVar *v,uint32_t &id) {
-        if(!fp_type(v->type,true) || !v->argument || v->local || v->block ||
-                v->write || v->underClone || v->argumentIndex<0) return reject("not a plain float argument read");
-        const auto idx=uint32_t(v->argumentIndex);
-        if(idx>=fn->arguments.size() || v->variable!=fn->arguments[idx] || !fp_type(fn->arguments[idx]->type))
-            return reject("float argument identity/type mismatch");
-        return append(v,ZDAS_OP_PARAM,idx,0,0,id,type_tag);
-    }
+    static bool value_type(const TypeDecl *t) { return pair_type(t); }
+    static uint32_t comparison(const ExprOp2 *expr) { return op(expr,true); }
+    std::array<Case,256> samples{};
     static uint32_t op(const ExprOp2 *expr,bool comparison) {
         const auto fn=expr->func;
         if(!fn || fn->module!=Module::require("$") || !fn->builtIn || !fn->policyBased ||
                 fn->callBased || fn->interopFn || fn->hasObservableEffects() || fn->mayRaise() ||
-                fn->arguments.size()!=2 || (comparison?!bool_type(fn->result):!fp_type(fn->result)) ||
-                !fp_type(fn->arguments[0]->type) || !fp_type(fn->arguments[1]->type) || expr->op!=fn->name) return 0;
+                fn->arguments.size()!=2 || (comparison?!bool_type(fn->result):!pair_type(fn->result)) ||
+                !pair_type(fn->arguments[0]->type) || !pair_type(fn->arguments[1]->type) || expr->op!=fn->name) return 0;
         const auto name=fn->getAotBasicName();
         if(!comparison) {
             if(expr->op=="+" && name=="Add")return ZDAS_OP_FADD;
@@ -677,77 +608,20 @@ template<class FP> struct FpExported : Exported {
         }
         return 0;
     }
-    bool expr(const Function *fn,const Expression *e,uint32_t &id,unsigned depth=0) {
-        if(depth>128 || !e) return reject("float expression missing/depth limit");
-        if(exact(e,"ExprVar")) {
-            const auto v=static_cast<const ExprVar *>(e);
-            if(e->type && e->type->ref && !v->r2v) return reject("unconverted float lvalue");
-            return param(fn,v,id);
-        }
-        if(!fp_type(e->type)) return reject("expression is not required FP type by value");
-        if(exact(e,"ExprRef2Value")) {
-            const auto v=static_cast<const ExprRef2Value *>(e);
-            if(!exact(v->subexpr,"ExprVar")) return reject("float non-argument reference");
-            return param(fn,static_cast<const ExprVar *>(v->subexpr),id);
-        }
+    bool value(const Function *fn,const Expression *e,uint32_t &id,unsigned depth) {
         if constexpr(is32) {
-            if(exact(e,"ExprConstFloat")) return append(e,const_op,0,0,bits(static_cast<const ExprConstFloat *>(e)->getValue()),id,type_tag);
+            if(exact(e,"ExprConstFloat")) return this->append(e,const_op,0,0,bits(static_cast<const ExprConstFloat *>(e)->getValue()),id,type_tag);
         } else {
-            if(exact(e,"ExprConstDouble")) return append(e,const_op,0,0,bits(static_cast<const ExprConstDouble *>(e)->getValue()),id,type_tag);
+            if(exact(e,"ExprConstDouble")) return this->append(e,const_op,0,0,bits(static_cast<const ExprConstDouble *>(e)->getValue()),id,type_tag);
         }
-        if(exact(e,"ExprOp2")) {
-            const auto b=static_cast<const ExprOp2 *>(e);
-            const auto code=op(b,false);
-            uint32_t lhs,rhs;
-            if(!code) return reject("unrecognized resolved float arithmetic builtin");
-            if(!expr(fn,b->left,lhs,depth+1) || !expr(fn,b->right,rhs,depth+1)) return false;
-            return append(e,code,lhs,rhs,0,id,type_tag);
-        }
-        return reject("unsupported float expression kind");
+        if(!exact(e,"ExprOp2")) return this->reject("unsupported float expression kind");
+        const auto b=static_cast<const ExprOp2 *>(e);
+        const auto code=op(b,false);
+        if(!code) return this->reject("unrecognized resolved float arithmetic builtin");
+        return this->operation(fn,b,code,type_tag,id,depth);
     }
-    bool branch(const Function *fn,const Expression *source,const Expression *condition,
-            const Expression *yes,const Expression *no,uint32_t &id) {
-        if(!exact(condition,"ExprOp2") || !bool_type(condition->type)) return reject("unsupported float predicate");
-        const auto cmp=static_cast<const ExprOp2 *>(condition);
-        const auto code=op(cmp,true);
-        if(!code) return reject("unrecognized resolved float comparison");
-        uint32_t lhs,rhs,cond,y,n;
-        if(!expr(fn,cmp->left,lhs) || !expr(fn,cmp->right,rhs) ||
-                !append(condition,code,lhs,rhs,0,cond,ZDAS_TYPE_BOOL) ||
-                !expr(fn,yes,y) || !expr(fn,no,n)) return false;
-        return append(source,if_op,cond,y,n,id,type_tag);
-    }
-    bool buildFloat(const Function *fn) {
-        if(!fn || !fn->exports || fn->builtIn || fn->generator || fn->lambda || fn->isClassMethod ||
-                fn->copyOnReturn || fn->moveOnReturn || fn->hasObservableEffects() || fn->mayRaise() ||
-                fn->arguments.size()!=2 || !fp_type(fn->result) || !fp_type(fn->arguments[0]->type) ||
-                !fp_type(fn->arguments[1]->type)) return reject("unsupported float signature/effects");
-        if(!exact(fn->body,"ExprBlock")) return reject("float body not block");
-        const auto b=static_cast<const ExprBlock *>(fn->body);
-        if(b->list.size()!=1 || !b->finalList.empty() || !b->arguments.empty() ||
-                b->isClosure || b->copyOnReturn || b->moveOnReturn) return reject("unsupported float block");
-        uint32_t root;
-        const auto first=b->list[0];
-        if(const auto ret=singleReturn(first)) {
-            if(exact(ret->subexpr,"ExprOp3")) {
-                const auto tern=static_cast<const ExprOp3 *>(ret->subexpr);
-                if(tern->op!="?" || tern->func || !fp_type(tern->type) ||
-                        !branch(fn,tern,tern->subexpr,tern->left,tern->right,root)) return reject(reason?reason:"unsupported float conditional");
-            } else if(!expr(fn,ret->subexpr,root)) return false;
-        } else if(exact(first,"ExprIfThenElse")) {
-            const auto cond=static_cast<const ExprIfThenElse *>(first);
-            const auto yes=singleReturn(cond->if_true),no=singleReturn(cond->if_false);
-            if(cond->isStatic || !yes || !no || !branch(fn,cond,cond->cond,yes->subexpr,no->subexpr,root))
-                return reject(reason?reason:"unsupported float if");
-        } else return reject("unsupported float body");
-        parameter_types={type_tag,type_tag};
-        snapshot={version,uint32_t(sizeof(zdas_function_v1)),type_tag,2,node_count,root,0,0,
-            fn->getMangledNameHash(),parameter_types.data(),nodes.data()};
-        return true;
-    }
-    bool floatOracle(Context &ctx,ModuleGroup &modules,SimFunction *fn) {
-        if(!fn || fn->aotFunction || fn->jitFunction || fn->aot || fn->jit || !fn->code ||
-                !verifyCall<FP,FP,FP>(fn->debugInfo,modules)) return reject("stock FP signature unavailable");
+    bool stockOracle(Context &ctx,ModuleGroup &modules,SimFunction *fn) {
+        if(!this->template interpreted<FP>(fn,modules)) return false;
         constexpr uint32_t e32[]{0,0x80000000U,0x3f800000U,0xbf800000U,0x7f800000U,0xff800000U,
             0x7fc12345U,0xffc54321U,0x7f800001U,1,0x80000001U,0x00800000U,0x7f7fffffU,0xff7fffffU,0x3f800001U,0xbf800001U};
         constexpr uint64_t e64[]{0,0x8000000000000000ULL,0x3ff0000000000000ULL,0xbff0000000000000ULL,
@@ -760,47 +634,15 @@ template<class FP> struct FpExported : Exported {
             if constexpr(is32) {a=e32[x];b=e32[y];} else {a=e64[x];b=e64[y];}
             vec4f args[2]{cast<FP>::from(from_bits(a)),cast<FP>::from(from_bits(b))};
             const auto value=ctx.evalWithCatch(fn,args);
-            if(ctx.getException()) return reject("stock FP panic");
-            float_cases[i++]={a,b,bits(cast<FP>::to(value))};
+            if(ctx.getException()) return this->reject("stock FP panic");
+            samples[i++]={a,b,bits(cast<FP>::to(value))};
         }
-        return i==float_cases.size();
+        return i==samples.size();
     }
 };
 
 using FloatExported = FpExported<float>;
 using DoubleExported = FpExported<double>;
-
-template<class FP,class Consumer> int compile_fp_probe(const char *script,const char *const *names,uint32_t count,
-        Consumer consume,void *user,char *diag,size_t cap) {
-    TextWriter logs; ModuleGroup modules; auto access=make_smart<FsFileAccess>();
-    const auto program=compileDaScript(script,access,logs,modules);
-    if(!program || program->failed()) {
-        diagnostic(diag,cap,program && !program->errors.empty()?program->errors[0].what.c_str():"float compile failed");
-        return ZDAS_FRONTEND_COMPILE_FAILED;
-    }
-    std::array<FpExported<FP>,ZDAS_MAX_PARAMS_V1> items;
-    for(uint32_t i=0;i<count;++i) {
-        auto fn=program->getThisModule()->findUniqueFunction(names[i]);
-        if(!fn || fn->module!=program->getThisModule() || fn->name!=names[i] || !items[i].buildFloat(fn)) {
-            diagnostic(diag,cap,items[i].reason?items[i].reason:"missing float export");
-            return ZDAS_FRONTEND_EXPORT_REFUSED;
-        }
-    }
-    Context ctx(program->getContextStackSize());
-    if(!simulateProgram(program,ctx,logs)) { diagnostic(diag,cap,"float stock simulation failed"); return ZDAS_FRONTEND_INTERPRETER_FAILED; }
-    for(uint32_t i=0;i<count;++i) {
-        bool unique=false;
-        auto fn=ctx.findFunction(names[i],unique);
-        if(!unique || !items[i].floatOracle(ctx,modules,fn)) {
-            diagnostic(diag,cap,items[i].reason); return ZDAS_FRONTEND_INTERPRETER_FAILED;
-        }
-    }
-    for(uint32_t i=0;i<count;++i)
-        if(consume(user,names[i],&items[i].snapshot,items[i].float_cases.data(),uint32_t(items[i].float_cases.size()))) {
-            diagnostic(diag,cap,"float native consumer failed");return ZDAS_FRONTEND_CONSUMER_FAILED;
-        }
-    diagnostic(diag,cap,"OK");return ZDAS_FRONTEND_OK;
-}
 
 struct LoopExported : Exported {
     zdas_loop_v3 loop_snapshot{};
@@ -1837,10 +1679,10 @@ int run_selected(const char *script,uint32_t policy,const char *const *names,uin
         if(fun->mayRaise() && sig[i]!=ZDAS_DISPATCH_SIGNED_PAIR)
             return named_fail(i,"function may raise; only int(int,int) division is supported",ZDAS_FRONTEND_EXPORT_REFUSED);
         auto &item=items[i];
-        item.eligible=sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].build(fun,true) : sig[i]==ZDAS_DISPATCH_SIGNED_PAIR ? signed_pairs[i].buildSigned(fun) : sig[i]==ZDAS_DISPATCH_FLOAT_PAIR ? float_pairs[i].buildFloat(fun) : sig[i]==ZDAS_DISPATCH_DOUBLE_PAIR ? double_pairs[i].buildFloat(fun) : loops[i].buildLoop(fun);
+        item.eligible=sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].build(fun,true) : sig[i]==ZDAS_DISPATCH_SIGNED_PAIR ? signed_pairs[i].buildPair(fun) : sig[i]==ZDAS_DISPATCH_FLOAT_PAIR ? float_pairs[i].buildPair(fun) : sig[i]==ZDAS_DISPATCH_DOUBLE_PAIR ? double_pairs[i].buildPair(fun) : loops[i].buildLoop(fun);
         reasons[i]=item.eligible ? "eligible" : sig[i]==ZDAS_DISPATCH_PAIR ? scalar[i].reason : sig[i]==ZDAS_DISPATCH_SIGNED_PAIR ? signed_pairs[i].reason : sig[i]==ZDAS_DISPATCH_FLOAT_PAIR ? float_pairs[i].reason : sig[i]==ZDAS_DISPATCH_DOUBLE_PAIR ? double_pairs[i].reason : loops[i].reason;
         if(!item.eligible && sig[i]==ZDAS_DISPATCH_SIGNED_PAIR) { // V6 first, V9 for the operations V6 refuses
-            item.eligible=integer_pairs[i].buildInteger(fun);
+            item.eligible=integer_pairs[i].buildPair(fun);
             reasons[i]=item.eligible?"eligible":integer_pairs[i].reason;
             if(item.eligible) sig[i]=ZDAS_DISPATCH_INTEGER_PAIR;
         }
@@ -2110,56 +1952,38 @@ extern "C" ZDAS_EXPORT int zdas_frontend_managed_export_v5(const char *root,cons
     catch(...) { diagnostic(diag,cap,"unexpected managed export error"); return ZDAS_FRONTEND_HOST_ERROR; }
 }
 
-extern "C" ZDAS_EXPORT int zdas_frontend_signed_probe_v6(const char *root,const char *script,const char *const *names,
-        uint32_t count,zdas_signed_consumer_v6 consume,void *user,char *diag,size_t cap) {
+// Argument checks and host lifetime of the source probes of V6 to V9.
+template<class Item,class Consumer> int pair_probe(const char *root,const char *script,const char *const *names,
+        uint32_t count,Consumer consume,void *user,char *diag,size_t cap) {
     if(!root || !*root || !script || !*script || !names || !count || count>ZDAS_MAX_PARAMS_V1 || !consume) {
-        diagnostic(diag,cap,"invalid signed probe args");return ZDAS_FRONTEND_BAD_ARGUMENT;
+        diagnostic(diag,cap,"invalid source probe args");return ZDAS_FRONTEND_BAD_ARGUMENT;
     }
     for(uint32_t i=0;i<count;++i) if(!names[i] || !*names[i]) return ZDAS_FRONTEND_BAD_ARGUMENT;
     if(invoked.exchange(true)) return ZDAS_FRONTEND_BAD_ARGUMENT;
     try { setDasRoot(root);register_builtin_modules();Module::Initialize();Shutdown cleanup;
-        return compile_signed_probe(script,names,count,consume,user,diag,cap);
+        return compile_pair_probe<Item>(script,names,count,consume,user,diag,cap);
     } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
-    catch(...) { diagnostic(diag,cap,"signed probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+    catch(...) { diagnostic(diag,cap,"source probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+}
+
+extern "C" ZDAS_EXPORT int zdas_frontend_signed_probe_v6(const char *root,const char *script,const char *const *names,
+        uint32_t count,zdas_signed_consumer_v6 consume,void *user,char *diag,size_t cap) {
+    return pair_probe<SignedExported>(root,script,names,count,consume,user,diag,cap);
 }
 
 extern "C" ZDAS_EXPORT int zdas_frontend_integer_probe_v9(const char *root,const char *script,const char *const *names,
         uint32_t count,zdas_integer_consumer_v9 consume,void *user,char *diag,size_t cap) {
-    if(!root || !*root || !script || !*script || !names || !count || count>ZDAS_MAX_PARAMS_V1 || !consume) {
-        diagnostic(diag,cap,"invalid integer probe args");return ZDAS_FRONTEND_BAD_ARGUMENT;
-    }
-    for(uint32_t i=0;i<count;++i) if(!names[i] || !*names[i]) return ZDAS_FRONTEND_BAD_ARGUMENT;
-    if(invoked.exchange(true)) return ZDAS_FRONTEND_BAD_ARGUMENT;
-    try { setDasRoot(root);register_builtin_modules();Module::Initialize();Shutdown cleanup;
-        return compile_integer_probe(script,names,count,consume,user,diag,cap);
-    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
-    catch(...) { diagnostic(diag,cap,"integer probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+    return pair_probe<IntegerExported>(root,script,names,count,consume,user,diag,cap);
 }
 
 extern "C" ZDAS_EXPORT int zdas_frontend_float_probe_v7(const char *root,const char *script,const char *const *names,
         uint32_t count,zdas_float_consumer_v7 consume,void *user,char *diag,size_t cap) {
-    if(!root || !*root || !script || !*script || !names || !count || count>ZDAS_MAX_PARAMS_V1 || !consume) {
-        diagnostic(diag,cap,"invalid float probe args");return ZDAS_FRONTEND_BAD_ARGUMENT;
-    }
-    for(uint32_t i=0;i<count;++i) if(!names[i] || !*names[i]) return ZDAS_FRONTEND_BAD_ARGUMENT;
-    if(invoked.exchange(true)) return ZDAS_FRONTEND_BAD_ARGUMENT;
-    try { setDasRoot(root);register_builtin_modules();Module::Initialize();Shutdown cleanup;
-        return compile_fp_probe<float>(script,names,count,consume,user,diag,cap);
-    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
-    catch(...) { diagnostic(diag,cap,"float probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+    return pair_probe<FloatExported>(root,script,names,count,consume,user,diag,cap);
 }
 
 extern "C" ZDAS_EXPORT int zdas_frontend_double_probe_v8(const char *root,const char *script,const char *const *names,
         uint32_t count,zdas_double_consumer_v8 consume,void *user,char *diag,size_t cap) {
-    if(!root || !*root || !script || !*script || !names || !count || count>ZDAS_MAX_PARAMS_V1 || !consume) {
-        diagnostic(diag,cap,"invalid double probe args");return ZDAS_FRONTEND_BAD_ARGUMENT;
-    }
-    for(uint32_t i=0;i<count;++i) if(!names[i] || !*names[i]) return ZDAS_FRONTEND_BAD_ARGUMENT;
-    if(invoked.exchange(true)) return ZDAS_FRONTEND_BAD_ARGUMENT;
-    try { setDasRoot(root);register_builtin_modules();Module::Initialize();Shutdown cleanup;
-        return compile_fp_probe<double>(script,names,count,consume,user,diag,cap);
-    } catch(const std::exception &err) { diagnostic(diag,cap,err.what()); return ZDAS_FRONTEND_HOST_ERROR; }
-    catch(...) { diagnostic(diag,cap,"double probe host error"); return ZDAS_FRONTEND_HOST_ERROR; }
+    return pair_probe<DoubleExported>(root,script,names,count,consume,user,diag,cap);
 }
 
 extern "C" ZDAS_EXPORT int zdas_frontend_managed_execute_probe_v5(const char *root,const char *script,uint32_t persistent,
