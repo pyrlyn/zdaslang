@@ -3,6 +3,7 @@ const std = @import("std");
 const llvm = @import("llvm_c");
 const bridge = @import("bridge.zig");
 const bridge_loop = @import("bridge_loop.zig");
+const bridge_integer = @import("bridge_integer.zig");
 
 fn llvmType(ctx: llvm.LLVMContextRef, ty: bridge.Type) llvm.LLVMTypeRef {
     return switch (ty) {
@@ -153,4 +154,138 @@ pub fn addLoop(allocator: std.mem.Allocator, ctx: llvm.LLVMContextRef, mod: llvm
     llvm.LLVMAddIncoming(acc, &acc_incoming, &predecessors, 2);
     llvm.LLVMPositionBuilderAtEnd(builder, exit);
     _ = llvm.LLVMBuildRet(builder, acc);
+}
+
+/// V9 integer body. A raising operation splits its block: the raise block returns the packed status
+/// and the rest of the body continues in the block that proved the operands safe, so LLVM never sees
+/// a division it calls undefined.
+const IntegerEmitter = struct {
+    ctx: llvm.LLVMContextRef,
+    builder: llvm.LLVMBuilderRef,
+    fn_value: llvm.LLVMValueRef,
+    function: *const bridge_integer.Function,
+    params: [2]llvm.LLVMValueRef,
+    values: []llvm.LLVMValueRef,
+
+    fn int32(self: *const IntegerEmitter, value: u32) llvm.LLVMValueRef {
+        return llvm.LLVMConstInt(llvm.LLVMInt32TypeInContext(self.ctx), value, 0);
+    }
+
+    fn block(self: *const IntegerEmitter, name: [*:0]const u8) llvm.LLVMBasicBlockRef {
+        return llvm.LLVMAppendBasicBlockInContext(self.ctx, self.fn_value, name);
+    }
+
+    fn raiseIf(self: *const IntegerEmitter, condition: llvm.LLVMValueRef, kind: bridge_integer.Raise, node: usize) void {
+        const raise = self.block("raise");
+        const safe = self.block("safe");
+        _ = llvm.LLVMBuildCondBr(self.builder, condition, raise, safe);
+        llvm.LLVMPositionBuilderAtEnd(self.builder, raise);
+        const packed_status = @as(u64, kind.status(node)) << 32;
+        _ = llvm.LLVMBuildRet(self.builder, llvm.LLVMConstInt(llvm.LLVMInt64TypeInContext(self.ctx), packed_status, 0));
+        llvm.LLVMPositionBuilderAtEnd(self.builder, safe);
+    }
+
+    fn equals(self: *const IntegerEmitter, value: llvm.LLVMValueRef, constant: u32) llvm.LLVMValueRef {
+        return llvm.LLVMBuildICmp(self.builder, llvm.LLVMIntEQ, value, self.int32(constant), "is");
+    }
+
+    fn predicate(op: bridge_integer.Op, ty: bridge_integer.Type) llvm.LLVMIntPredicate {
+        const signed = ty == .i32;
+        return switch (op) {
+            .lt => if (signed) llvm.LLVMIntSLT else llvm.LLVMIntULT,
+            .le => if (signed) llvm.LLVMIntSLE else llvm.LLVMIntULE,
+            .gt => if (signed) llvm.LLVMIntSGT else llvm.LLVMIntUGT,
+            .ge => if (signed) llvm.LLVMIntSGE else llvm.LLVMIntUGE,
+            .eq => llvm.LLVMIntEQ,
+            .ne => llvm.LLVMIntNE,
+            else => unreachable,
+        };
+    }
+
+    fn emit(self: *const IntegerEmitter, start: usize, end: usize) void {
+        const b = self.builder;
+        for (self.function.nodes[start..end], start..) |node, i| {
+            const signed = node.ty == .i32;
+            self.values[i] = switch (node.op) {
+                .param => self.params[node.lhs],
+                .constant => self.int32(node.immediate),
+                .cast => self.values[node.lhs], // same 32 bits, only the type changes
+                .@"if" => unreachable, // emitted as control flow by addInteger
+                else => blk: {
+                    const lhs = self.values[node.lhs];
+                    const rhs = self.values[node.rhs];
+                    break :blk switch (node.op) {
+                        .add => llvm.LLVMBuildAdd(b, lhs, rhs, "add"),
+                        .sub => llvm.LLVMBuildSub(b, lhs, rhs, "sub"),
+                        .mul => llvm.LLVMBuildMul(b, lhs, rhs, "mul"),
+                        .div => div: {
+                            self.raiseIf(self.equals(rhs, 0), .div_zero, i);
+                            if (!signed) break :div llvm.LLVMBuildUDiv(b, lhs, rhs, "udiv");
+                            const minimum = self.equals(lhs, 0x80000000);
+                            const overflow = llvm.LLVMBuildAnd(b, minimum, self.equals(rhs, 0xffffffff), "overflow");
+                            self.raiseIf(overflow, .div_overflow, i);
+                            break :div llvm.LLVMBuildSDiv(b, lhs, rhs, "sdiv");
+                        },
+                        .mod => mod: {
+                            self.raiseIf(self.equals(rhs, 0), .mod_zero, i);
+                            if (!signed) break :mod llvm.LLVMBuildURem(b, lhs, rhs, "urem");
+                            // Stock returns 0 for INT_MIN % -1. x % 1 and x % -1 are both 0.
+                            const divisor = llvm.LLVMBuildSelect(b, self.equals(rhs, 0xffffffff), self.int32(1), rhs, "divisor");
+                            break :mod llvm.LLVMBuildSRem(b, lhs, divisor, "srem");
+                        },
+                        .shl, .shr => shift: {
+                            const count = llvm.LLVMBuildAnd(b, rhs, self.int32(31), "count");
+                            if (node.op == .shl) break :shift llvm.LLVMBuildShl(b, lhs, count, "shl");
+                            break :shift if (signed) llvm.LLVMBuildAShr(b, lhs, count, "sar") else llvm.LLVMBuildLShr(b, lhs, count, "shr");
+                        },
+                        else => llvm.LLVMBuildICmp(b, predicate(node.op, self.function.nodes[node.lhs].ty), lhs, rhs, "cond"),
+                    };
+                },
+            };
+        }
+    }
+
+    fn ret(self: *const IntegerEmitter, node: u32) void {
+        _ = llvm.LLVMBuildRet(self.builder, llvm.LLVMBuildZExt(self.builder, self.values[node], llvm.LLVMInt64TypeInContext(self.ctx), "packed"));
+    }
+};
+
+/// V9: `i64(i64,i64)` with sign-extended arguments and the packed result of bridge_v9.h.
+pub fn addInteger(allocator: std.mem.Allocator, ctx: llvm.LLVMContextRef, mod: llvm.LLVMModuleRef, symbol: [*:0]const u8, function: *const bridge_integer.Function) !void {
+    if (llvm.LLVMGetNamedFunction(mod, symbol) != null) return error.DuplicateSymbol;
+    const values = try allocator.alloc(llvm.LLVMValueRef, function.nodes.len);
+    defer allocator.free(values);
+    const int32 = llvm.LLVMInt32TypeInContext(ctx);
+    const int64 = llvm.LLVMInt64TypeInContext(ctx);
+    var arg_types = [_]llvm.LLVMTypeRef{ int64, int64 };
+    const fn_value = llvm.LLVMAddFunction(mod, symbol, llvm.LLVMFunctionType(int64, &arg_types, 2, 0));
+    const builder = llvm.LLVMCreateBuilderInContext(ctx);
+    defer llvm.LLVMDisposeBuilder(builder);
+    llvm.LLVMPositionBuilderAtEnd(builder, llvm.LLVMAppendBasicBlockInContext(ctx, fn_value, "entry"));
+    const emitter: IntegerEmitter = .{
+        .ctx = ctx,
+        .builder = builder,
+        .fn_value = fn_value,
+        .function = function,
+        .params = .{
+            llvm.LLVMBuildTrunc(builder, llvm.LLVMGetParam(fn_value, 0), int32, "a"),
+            llvm.LLVMBuildTrunc(builder, llvm.LLVMGetParam(fn_value, 1), int32, "b"),
+        },
+        .values = values,
+    };
+    const root = function.nodes[function.return_node];
+    if (root.op != .@"if") {
+        emitter.emit(0, function.nodes.len);
+        return emitter.ret(function.return_node);
+    }
+    emitter.emit(0, root.lhs + 1);
+    const yes = emitter.block("if.true");
+    const no = emitter.block("if.false");
+    _ = llvm.LLVMBuildCondBr(builder, values[root.lhs], yes, no);
+    llvm.LLVMPositionBuilderAtEnd(builder, yes);
+    emitter.emit(root.lhs + 1, root.rhs + 1);
+    emitter.ret(root.rhs);
+    llvm.LLVMPositionBuilderAtEnd(builder, no);
+    emitter.emit(root.rhs + 1, root.immediate + 1);
+    emitter.ret(root.immediate);
 }

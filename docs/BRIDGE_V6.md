@@ -15,6 +15,9 @@ The pinned upstream definition is not ambiguous for the targeted build. [CMakeCo
 
 Division and modulo explicitly have separate zero/INTMIN÷-1 trap/overflow handling in [SimPolicy_IntBin](https://github.com/GaijinEntertainment/daScript/blob/354993026c249ba1c13dd4393b54e34681777951/include/daScript/simulate/sim_policy.h#L111-L131). They are **not supported**, even under wrapping arithmetic, and neither shifts, arbitrary casts, external/native calls, exceptions, general CFG, nested branches nor effects. No invented overflow trap semantics.
 
+> [!note]
+> This is still the V6 contract. [[BRIDGE_V9]] adds division, modulo, shifts and I32/U32 casts as a separate record.
+
 ## Versioned pure typed snapshot
 
 Separate `bridge_v6.h` physical header layout compatible with V1 but **version6 and I32(I32,I32)** only. Existing V1/V2 entrypoints and V3 mixed signed-bound U32 accumulator decoder remain unchanged in acceptance; V6 explicitly called via `ingestSigned` and `zdas_frontend_signed_probe_v6`, old decoders reject it. V6 requires two by-value I32 parameters and I32 result, terminal root; constant uses explicit low32 two's-complement bits (negative -3 = 0xfffffffd, not sign-expanded u64). Typed node graph checks operands, strict signed tags, wrapping add/sub/mul, signed lt/le/gt/ge plus shared equality/ne with exact types, lazy terminal IF_I32 three independent topological regions. No U32 operand/tag mixing, cross-region values, bool public ABI or noncanonical immediate.

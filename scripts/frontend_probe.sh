@@ -59,8 +59,15 @@ done
 for mode in signed_div signed_mod signed_shift signed_cast signed_effect signed_nested; do
     "$out/install/bin/zdaslang-signed-probe" "$mode" "$upstream" "$root/fixtures/signed_refused.das"
 done
+for mode in division bits; do
+    "$out/install/bin/zdaslang-integer-probe" "$mode" "$upstream" "$root/fixtures/integer_semantics.das"
+done
+for mode in int_and int_rotate int_narrow int_wide int_float int_effect int_nested int_call uint_pair; do
+    "$out/install/bin/zdaslang-integer-probe" "$mode" "$upstream" "$root/fixtures/integer_refused.das"
+done
 if [ "${ZDAS_ZJIT_PROVIDER:-false}" = true ]; then
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/signed_context_probe.py" "$out/install/bin/zdaslang" "$upstream" "$root/fixtures/signed_scalar.das"
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/integer_context_probe.py" "$out/install/bin/zdaslang" "$upstream" "$root/fixtures/integer_semantics.das" "$root/fixtures/integer_refused.das"
 fi
 
 providers=llvm

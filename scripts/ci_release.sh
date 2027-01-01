@@ -79,6 +79,13 @@ for mode in signed_div signed_mod signed_shift signed_cast signed_effect signed_
     "$bin/zdaslang-signed-probe" "$mode" "$upstream" "$root/fixtures/signed_refused.das"
 done
 python3 scripts/signed_context_probe.py "$bin/zdaslang" "$upstream" fixtures/signed_scalar.das
+for mode in division bits; do
+    "$bin/zdaslang-integer-probe" "$mode" "$upstream" fixtures/integer_semantics.das
+done
+for mode in int_and int_rotate int_narrow int_wide int_float int_effect int_nested int_call uint_pair; do
+    "$bin/zdaslang-integer-probe" "$mode" "$upstream" fixtures/integer_refused.das
+done
+python3 scripts/integer_context_probe.py "$bin/zdaslang" "$upstream" fixtures/integer_semantics.das fixtures/integer_refused.das
 for provider in llvm zjit; do
     for mode in hybrid strict-refusal build-failure; do
         "$bin/zdaslang-dispatch-probe" "$provider" "$mode" "$upstream" fixtures/runtime_dispatch_scalar.das
