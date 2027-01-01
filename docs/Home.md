@@ -20,6 +20,7 @@ Root files: [README](../README.md), [task T01](../plan/T01/task.md), [AGENTS](..
 - [[Modules]]: source layout, build targets and how the pieces connect
 - [[Build]]: toolchain, build options, tests and CI
 - [[Usage]]: the probe scripts and the `zdaslang run` command
+- [[remaining-work|Remaining work]]: what is left, by priority
 
 ## Guides
 
