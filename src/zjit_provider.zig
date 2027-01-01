@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const jit = @import("pyrlyn_jit");
 const bridge = @import("bridge.zig");
 const bridge_loop = @import("bridge_loop.zig");
+const bridge_integer = @import("bridge_integer.zig");
 
 pub const Executable = struct {
     mapping: jit.JitRuntime.Function,
@@ -24,6 +25,12 @@ pub const Executable = struct {
         const result = self.mapping.ptr(fn_ty)(@as(i64, a), @as(i64, b));
         if (result < std.math.minInt(i32) or result > std.math.maxInt(i32)) return error.NonCanonicalI32Result;
         return @intCast(result);
+    }
+
+    /// V9 entries return the packed result of bridge_v9.h; decode it with `Function.unpack`.
+    pub fn evalPacked(self: Executable, a: i32, b: i32) u64 {
+        const fn_ty = *const fn (i64, i64) callconv(.c) u64;
+        return self.mapping.ptr(fn_ty)(a, b);
     }
 
     pub fn deinit(self: Executable) void {
@@ -433,4 +440,124 @@ pub fn compileLoopWithPolicy(allocator: std.mem.Allocator, loop: *const bridge_l
     try f.emit(exit, .{ .ret = result });
     if (f.blocks.items.len != loop.block_count) return error.InvalidLoopCfg;
     return .{ .native = try finish(allocator, &f) };
+}
+
+/// V9 integer body on i64 registers. Every value is canonical: I32 sign-extended, U32
+/// zero-extended. Signed 64-bit division and comparison are therefore exact for both types.
+const IntegerEmitter = struct {
+    f: *jit.ir.Func,
+    block: u32,
+    function: *const bridge_integer.Function,
+    values: []jit.ir.VReg,
+
+    fn constant(self: *IntegerEmitter, value: i64) !jit.ir.VReg {
+        const dst = self.f.newVReg();
+        try self.f.emit(self.block, .{ .@"const" = .{ .dst = dst, .imm = value } });
+        return dst;
+    }
+
+    fn arith(self: *IntegerEmitter, op: jit.ir.Arith, a: jit.ir.VReg, b: jit.ir.VReg) !jit.ir.VReg {
+        const dst = self.f.newVReg();
+        try self.f.emit(self.block, .{ .arith = .{ .op = op, .dst = dst, .a = a, .b = b } });
+        return dst;
+    }
+
+    fn canonical(self: *IntegerEmitter, ty: bridge_integer.Type, value: jit.ir.VReg) !jit.ir.VReg {
+        if (ty == .u32) return self.arith(.@"and", value, try self.constant(std.math.maxInt(u32)));
+        const shift = try self.constant(32);
+        return self.arith(.sar, try self.arith(.shl, value, shift), shift);
+    }
+
+    /// Ends the current block. The body continues where `value != trap`.
+    fn raiseIfEqual(self: *IntegerEmitter, value: jit.ir.VReg, trap: i64, kind: bridge_integer.Raise, node: usize) !void {
+        const expected = try self.constant(trap);
+        const raise = try self.f.addBlock("raise");
+        const safe = try self.f.addBlock("safe");
+        try self.f.emit(self.block, .{ .cbr = .{ .cond = .eq, .a = value, .b = expected, .then = raise, .@"else" = safe } });
+        self.block = raise;
+        const status = try self.constant(@bitCast(@as(u64, kind.status(node)) << 32));
+        try self.f.emit(raise, .{ .ret = status });
+        self.block = safe;
+    }
+
+    fn emit(self: *IntegerEmitter, start: usize, end: usize) !void {
+        for (self.function.nodes[start..end], start..) |node, i| {
+            self.values[i] = switch (node.op) {
+                .param => try self.canonical(.i32, node.lhs),
+                .constant => try self.constant(if (node.ty == .i32) @as(i32, @bitCast(node.immediate)) else node.immediate),
+                .cast => try self.canonical(node.ty, self.values[node.lhs]),
+                .add => try self.canonical(node.ty, try self.arith(.add, self.values[node.lhs], self.values[node.rhs])),
+                .sub => try self.canonical(node.ty, try self.arith(.sub, self.values[node.lhs], self.values[node.rhs])),
+                .mul => try self.canonical(node.ty, try self.arith(.mul, self.values[node.lhs], self.values[node.rhs])),
+                .div => blk: {
+                    try self.raiseIfEqual(self.values[node.rhs], 0, .div_zero, i);
+                    const quotient = try self.arith(.sdiv, self.values[node.lhs], self.values[node.rhs]);
+                    // INT_MIN / -1 is the only I32 quotient outside I32.
+                    if (node.ty == .i32) try self.raiseIfEqual(quotient, 1 << 31, .div_overflow, i);
+                    break :blk quotient;
+                },
+                .mod => blk: {
+                    try self.raiseIfEqual(self.values[node.rhs], 0, .mod_zero, i);
+                    break :blk try self.arith(.srem, self.values[node.lhs], self.values[node.rhs]);
+                },
+                .shl, .shr => blk: {
+                    const count = try self.arith(.@"and", self.values[node.rhs], try self.constant(31));
+                    if (node.op == .shl) break :blk try self.canonical(node.ty, try self.arith(.shl, self.values[node.lhs], count));
+                    break :blk try self.arith(if (node.ty == .i32) .sar else .shr, self.values[node.lhs], count);
+                },
+                // The conditional root consumes its comparison and its arms.
+                .lt, .le, .gt, .ge, .eq, .ne, .@"if" => return error.UnsupportedNativeIr,
+            };
+        }
+    }
+
+    fn ret(self: *IntegerEmitter, node: u32) !void {
+        const result = try self.canonical(.u32, self.values[node]);
+        try self.f.emit(self.block, .{ .ret = result });
+    }
+};
+
+/// V9 scalar. Call it with `Executable.evalPacked`.
+pub fn compileIntegerPair(allocator: std.mem.Allocator, function: *const bridge_integer.Function) !Executable {
+    if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
+    var f = jit.ir.Func.init(allocator);
+    defer f.deinit();
+    f.name = "zdas_integer_i32_pair";
+    f.params = 2;
+    f.num_vregs = 2;
+    const values = try allocator.alloc(jit.ir.VReg, function.nodes.len);
+    defer allocator.free(values);
+    var emitter: IntegerEmitter = .{ .f = &f, .block = try f.addBlock("entry"), .function = function, .values = values };
+    const root = function.nodes[function.return_node];
+    if (root.op == .@"if") {
+        const condition = function.nodes[root.lhs];
+        try emitter.emit(0, root.lhs);
+        const yes = try f.addBlock("if.true");
+        const no = try f.addBlock("if.false");
+        try f.emit(emitter.block, .{ .cbr = .{
+            .cond = switch (condition.op) {
+                .lt => .lt,
+                .le => .le,
+                .gt => .gt,
+                .ge => .ge,
+                .eq => .eq,
+                .ne => .ne,
+                else => return error.UnsupportedNativeIr,
+            },
+            .a = values[condition.lhs],
+            .b = values[condition.rhs],
+            .then = yes,
+            .@"else" = no,
+        } });
+        emitter.block = yes;
+        try emitter.emit(root.lhs + 1, root.rhs + 1);
+        try emitter.ret(root.rhs);
+        emitter.block = no;
+        try emitter.emit(root.rhs + 1, root.immediate + 1);
+        try emitter.ret(root.immediate);
+    } else {
+        try emitter.emit(0, function.nodes.len);
+        try emitter.ret(function.return_node);
+    }
+    return finish(allocator, &f);
 }

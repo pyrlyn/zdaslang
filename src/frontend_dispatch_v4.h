@@ -14,6 +14,7 @@ enum {
     ZDAS_DISPATCH_SIGNED_PAIR = 3,
     ZDAS_DISPATCH_FLOAT_PAIR = 4,
     ZDAS_DISPATCH_DOUBLE_PAIR = 5,
+    ZDAS_DISPATCH_INTEGER_PAIR = 6,
     ZDAS_DISPATCH_STRICT = 0,
     ZDAS_DISPATCH_HYBRID = 1,
     ZDAS_NATIVE_PAIR_U32 = 1,
@@ -21,7 +22,8 @@ enum {
     ZDAS_NATIVE_WIDE_I64 = 3,
     ZDAS_NATIVE_PAIR_I32 = 4,
     ZDAS_NATIVE_PAIR_F32 = 5,
-    ZDAS_NATIVE_PAIR_F64 = 6
+    ZDAS_NATIVE_PAIR_F64 = 6,
+    ZDAS_NATIVE_PACKED_I64 = 7 /* packed result or raise status, see bridge_v9.h */
 };
 typedef struct zdas_dispatch_unit_v4 {
     uint32_t abi_version;

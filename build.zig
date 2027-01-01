@@ -125,6 +125,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zdaslang-dispatch-probe", .path = "src/dispatch_probe.zig" },
             .{ .name = "zdaslang", .path = "src/runner.zig" },
             .{ .name = "zdaslang-signed-probe", .path = "src/signed_probe.zig" },
+            .{ .name = "zdaslang-integer-probe", .path = "src/integer_probe.zig" },
             .{ .name = "zdaslang-float-probe", .path = "src/float_probe.zig" },
             .{ .name = "zdaslang-double-probe", .path = "src/float_probe.zig" },
         }) |spec| {
@@ -158,6 +159,7 @@ pub fn build(b: *std.Build) void {
             if (std.mem.eql(u8, spec.name, "zdaslang")) b.step("runner", "Build only the experimental selected-export CLI").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
             if (std.mem.eql(u8, spec.name, "zdaslang-double-probe")) b.step("double-probe", "Build typed F64 source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
             if (std.mem.eql(u8, spec.name, "zdaslang-float-probe")) b.step("float-probe", "Build typed F32 source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
+            if (std.mem.eql(u8, spec.name, "zdaslang-integer-probe")) b.step("integer-probe", "Build only the V9 integer source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
             if (std.mem.eql(u8, spec.name, "zdaslang-signed-probe")) b.step("signed-probe", "Build only signed source differential probe").dependOn(&b.addInstallArtifact(frontend_probe, .{}).step);
         }
     }

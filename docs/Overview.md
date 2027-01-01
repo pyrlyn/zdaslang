@@ -34,7 +34,7 @@ Stages, evidence and parity gates are tracked in [task T01](../plan/T01/task.md)
 ## What works today
 
 The supported surface is a set of exact function shapes, each introduced by a versioned record
-format and verified on arm64 macOS:
+format and verified on arm64 macOS (V9 so far on Linux x86-64):
 
 | Shape | Signature | Note |
 | --- | --- | --- |
@@ -44,6 +44,7 @@ format and verified on arm64 macOS:
 | Signed wrapping arithmetic and conditional | `I32(I32,I32)` | [[BRIDGE_V6]] |
 | Float arithmetic and conditional, no fast-math, Apple AArch64 only | `F32(F32,F32)` | [[BRIDGE_V7]] |
 | Double arithmetic and conditional, Apple AArch64 only | `F64(F64,F64)` | [[BRIDGE_V8]] |
+| Integer division, modulo, shifts and I32/U32 casts, with the stock errors | `I32(I32,I32)` | [[BRIDGE_V9]] |
 
 Around these shapes the repository has:
 
@@ -62,9 +63,9 @@ Around these shapes the repository has:
 
 > [!warning]
 > This is a bounded experiment, not a Daslang compiler. Anything outside the shapes above is
-> refused before native code is emitted. Division, modulo, shifts, casts, calls, effects,
-> aggregates, general control flow, concurrency and managed-heap execution in the normal runner
-> are not supported. The documents make no general performance or AOT superiority claim.
+> refused before native code is emitted. Floating-point division, casts other than I32/U32, calls,
+> effects, aggregates, general control flow, concurrency and managed-heap execution in the normal
+> runner are not supported. The documents make no general performance or AOT superiority claim.
 
 ## Not done
 

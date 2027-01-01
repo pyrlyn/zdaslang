@@ -488,6 +488,7 @@ test "V2 comparison and branch type checks fail closed" {
 
 test {
     _ = @import("bridge_loop.zig");
+    _ = @import("bridge_integer.zig");
 }
 
 test "V6 signed branch tags and exact version isolation" {

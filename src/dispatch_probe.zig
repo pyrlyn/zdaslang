@@ -6,10 +6,18 @@ const c = @import("bridge_c");
 const llvm = @import("llvm_c");
 const bridge = @import("bridge.zig");
 const bridge_loop = @import("bridge_loop.zig");
+const bridge_integer = @import("bridge_integer.zig");
 const lowering = @import("lowering.zig");
 const options = @import("provider_options");
 const zjit = if (options.zjit_enabled) @import("zjit_provider.zig") else struct {};
 const Native = if (options.zjit_enabled) zjit.Executable else void;
+
+/// The validated record of one selected export.
+const Unit = union(enum) {
+    scalar: *const bridge.Function,
+    integer: *const bridge_integer.Function,
+    loop: *const bridge_loop.Loop,
+};
 
 const State = struct {
     allocator: std.mem.Allocator,
@@ -42,8 +50,7 @@ fn checkOrc(err: llvm.LLVMErrorRef) !void {
     return error.OrcFailed;
 }
 
-fn compileOrc(state: *State, scalar: ?*const bridge.Function, loop: ?*const bridge_loop.Loop) !c.zdas_dispatch_entry_v4 {
-    if ((scalar == null) == (loop == null)) return error.InvalidUnit;
+fn compileOrc(state: *State, unit: Unit) !c.zdas_dispatch_entry_v4 {
     var jit: llvm.LLVMOrcLLJITRef = null;
     try checkOrc(llvm.LLVMOrcCreateLLJIT(&jit, null));
     errdefer checkOrc(llvm.LLVMOrcDisposeLLJIT(jit)) catch {};
@@ -55,7 +62,11 @@ fn compileOrc(state: *State, scalar: ?*const bridge.Function, loop: ?*const brid
     defer if (mod_owned) llvm.LLVMDisposeModule(mod);
     llvm.LLVMSetTarget(mod, llvm.LLVMOrcLLJITGetTripleString(jit));
     llvm.LLVMSetDataLayout(mod, llvm.LLVMOrcLLJITGetDataLayoutStr(jit));
-    if (scalar) |func| try lowering.addFunction(state.allocator, ctx, mod, "zdas_native", func) else try lowering.addLoop(state.allocator, ctx, mod, "zdas_native", loop.?);
+    switch (unit) {
+        .scalar => |func| try lowering.addFunction(state.allocator, ctx, mod, "zdas_native", func),
+        .integer => |func| try lowering.addInteger(state.allocator, ctx, mod, "zdas_native", func),
+        .loop => |loop| try lowering.addLoop(state.allocator, ctx, mod, "zdas_native", loop),
+    }
     var message: [*c]u8 = null;
     defer if (message != null) llvm.LLVMDisposeMessage(message);
     if (llvm.LLVMVerifyModule(mod, llvm.LLVMReturnStatusAction, &message) != 0) return error.InvalidModule;
@@ -70,23 +81,50 @@ fn compileOrc(state: *State, scalar: ?*const bridge.Function, loop: ?*const brid
     if (address == 0) return error.InvalidAddress;
     state.orc[state.owned] = jit;
     state.owned += 1;
-    return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = if (scalar) |func| if (func.result == .f64) c.ZDAS_NATIVE_PAIR_F64 else if (func.result == .f32) c.ZDAS_NATIVE_PAIR_F32 else if (func.result == .i32) c.ZDAS_NATIVE_PAIR_I32 else c.ZDAS_NATIVE_PAIR_U32 else c.ZDAS_NATIVE_LOOP_I32, .address = @intCast(address) };
+    const entry_abi: u32 = switch (unit) {
+        .scalar => |func| switch (func.result) {
+            .f64 => c.ZDAS_NATIVE_PAIR_F64,
+            .f32 => c.ZDAS_NATIVE_PAIR_F32,
+            .i32 => c.ZDAS_NATIVE_PAIR_I32,
+            else => c.ZDAS_NATIVE_PAIR_U32,
+        },
+        .integer => c.ZDAS_NATIVE_PACKED_I64,
+        .loop => c.ZDAS_NATIVE_LOOP_I32,
+    };
+    return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = entry_abi, .address = @intCast(address) };
 }
 
-fn compileNative(state: *State, scalar: ?*const bridge.Function, loop: ?*const bridge_loop.Loop) !c.zdas_dispatch_entry_v4 {
-    if (!state.use_zjit) return compileOrc(state, scalar, loop);
+fn compileNative(state: *State, unit: Unit) !c.zdas_dispatch_entry_v4 {
+    if (!state.use_zjit) return compileOrc(state, unit);
     if (options.zjit_enabled) {
-        const executable = if (scalar) |func| if (func.result == .f32 or func.result == .f64) try zjit.compileFloatPair(state.allocator, func) else if (func.result == .i32) try zjit.compileSignedPair(state.allocator, func) else try zjit.compilePair(state.allocator, func) else (try zjit.compileLoop(state.allocator, loop.?)).native;
-        // Explicit i64 ABI; the C++ thunk handles either zero/sign extension.
+        const executable = switch (unit) {
+            .scalar => |func| switch (func.result) {
+                .f32, .f64 => try zjit.compileFloatPair(state.allocator, func),
+                .i32 => try zjit.compileSignedPair(state.allocator, func),
+                else => try zjit.compilePair(state.allocator, func),
+            },
+            .integer => |func| try zjit.compileIntegerPair(state.allocator, func),
+            .loop => |loop| (try zjit.compileLoop(state.allocator, loop)).native,
+        };
+        // Integer units share one i64(i64,i64) entry; the C++ thunk handles zero/sign extension
+        // and the packed V9 result.
         const Call = *const fn (i64, i64) callconv(.c) i64;
-        const is_float = if (scalar) |func| func.result == .f32 else false;
-        const is_double = if (scalar) |func| func.result == .f64 else false;
         const FloatCall = *const fn (f32, f32) callconv(.c) f32;
         const DoubleCall = *const fn (f64, f64) callconv(.c) f64;
-        const address = if (is_double) @intFromPtr(executable.mapping.ptr(DoubleCall)) else if (is_float) @intFromPtr(executable.mapping.ptr(FloatCall)) else @intFromPtr(executable.mapping.ptr(Call));
+        const result: bridge.Type = if (unit == .scalar) unit.scalar.result else .i32;
+        const address = switch (result) {
+            .f64 => @intFromPtr(executable.mapping.ptr(DoubleCall)),
+            .f32 => @intFromPtr(executable.mapping.ptr(FloatCall)),
+            else => @intFromPtr(executable.mapping.ptr(Call)),
+        };
+        const entry_abi: u32 = switch (result) {
+            .f64 => c.ZDAS_NATIVE_PAIR_F64,
+            .f32 => c.ZDAS_NATIVE_PAIR_F32,
+            else => if (unit == .integer) c.ZDAS_NATIVE_PACKED_I64 else c.ZDAS_NATIVE_WIDE_I64,
+        };
         state.native[state.owned] = executable;
         state.owned += 1;
-        return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = if (is_double) c.ZDAS_NATIVE_PAIR_F64 else if (is_float) c.ZDAS_NATIVE_PAIR_F32 else c.ZDAS_NATIVE_WIDE_I64, .address = address };
+        return .{ .abi_version = c.ZDAS_DISPATCH_V4, .entry_abi = entry_abi, .address = address };
     }
     return error.ZjitNotBuilt;
 }
@@ -101,14 +139,21 @@ fn buildUnit(state: *State, unit: *const c.zdas_dispatch_unit_v4) !c.zdas_dispat
         var function = try bridge.ingestVersioned(state.allocator, raw);
         defer function.deinit(state.allocator);
         if (unit.function_id != function.id or function.parameters.len != 2) return error.InvalidUnit;
-        return compileNative(state, &function, null);
+        return compileNative(state, .{ .scalar = &function });
     }
     if (unit.signature == c.ZDAS_DISPATCH_SIGNED_PAIR and unit.scalar != null and unit.loop == null) {
         const raw: *const c.zdas_function_v1 = @ptrCast(unit.scalar);
         var function = try bridge.ingestSigned(state.allocator, raw);
         defer function.deinit(state.allocator);
         if (unit.function_id != function.id or function.parameters.len != 2) return error.InvalidUnit;
-        return compileNative(state, &function, null);
+        return compileNative(state, .{ .scalar = &function });
+    }
+    if (unit.signature == c.ZDAS_DISPATCH_INTEGER_PAIR and unit.scalar != null and unit.loop == null) {
+        const raw: *const c.zdas_function_v1 = @ptrCast(unit.scalar);
+        var function = try bridge_integer.ingest(state.allocator, raw);
+        defer function.deinit(state.allocator);
+        if (unit.function_id != function.id) return error.InvalidUnit;
+        return compileNative(state, .{ .integer = &function });
     }
     if ((unit.signature == c.ZDAS_DISPATCH_FLOAT_PAIR or unit.signature == c.ZDAS_DISPATCH_DOUBLE_PAIR) and unit.scalar != null and unit.loop == null) {
         // Raw-bit NaN semantics are verified only on Apple AArch64 so far.
@@ -117,14 +162,14 @@ fn buildUnit(state: *State, unit: *const c.zdas_dispatch_unit_v4) !c.zdas_dispat
         var function = if (unit.signature == c.ZDAS_DISPATCH_DOUBLE_PAIR) try bridge.ingestDouble(state.allocator, raw) else try bridge.ingestFloat(state.allocator, raw);
         defer function.deinit(state.allocator);
         if (unit.function_id != function.id or function.parameters.len != 2) return error.InvalidUnit;
-        return compileNative(state, &function, null);
+        return compileNative(state, .{ .scalar = &function });
     }
     if (unit.signature == c.ZDAS_DISPATCH_LOOP and unit.loop != null and unit.scalar == null) {
         const raw: *const c.zdas_loop_v3 = @ptrCast(unit.loop);
         var loop = try bridge_loop.ingest(state.allocator, raw);
         defer loop.deinit(state.allocator);
         if (unit.function_id != loop.id) return error.InvalidUnit;
-        return compileNative(state, null, &loop);
+        return compileNative(state, .{ .loop = &loop });
     }
     return error.InvalidSignature;
 }

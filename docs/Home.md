@@ -37,6 +37,7 @@ Root files: [README](../README.md), [task T01](../plan/T01/task.md), [AGENTS](..
 - [[BRIDGE_V6]]: signed I32 scalar and branch
 - [[BRIDGE_V7]]: F32 scalar pairs
 - [[BRIDGE_V8]]: F64 scalar pairs
+- [[BRIDGE_V9]]: I32 division, modulo, shifts and I32/U32 casts
 
 ## Providers and memory
 

@@ -55,7 +55,7 @@ Options defined in [build.zig](../build.zig), next to the standard target and op
 | `zig build test-zgc-managed` | `-Dzgc-managed-probe=true` | Runs the isolated managed POD lifetime proof |
 | `zig build test-zgc-executor`, `managed-executor-probe` | `-Dzgc-managed-probe=true`, `-Dfrontend-library-dir`, macOS | Runs or builds the V5 managed executor probe |
 | `zig build runner` | `-Dcontext-dispatch=true` | Builds only the `zdaslang` command |
-| `zig build signed-probe`, `float-probe`, `double-probe` | `-Dfrontend-library-dir` | Build one source probe |
+| `zig build signed-probe`, `integer-probe`, `float-probe`, `double-probe` | `-Dfrontend-library-dir` | Build one source probe |
 | `zig build float-provider-probe` | `-Dzjit-provider=true` | Builds the F32 provider feasibility probe |
 | `zig build benchmark-providers` | `-Dbenchmark-adapter-dir`, `-Doptimize=fast` | Builds the loop benchmark hosts |
 | `zig build benchmark-context` | `-Dcontext-benchmark-adapter-dir`, `-Doptimize=fast` | Builds the Context benchmark hosts |
