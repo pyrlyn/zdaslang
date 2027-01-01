@@ -438,7 +438,7 @@ pub fn compileLoopWithPolicy(allocator: std.mem.Allocator, loop: *const bridge_l
     return .{ .native = try finish(allocator, &f) };
 }
 
-/// V9 integer body on i64 registers. Every value is canonical: I32 sign-extended, U32
+/// V9 and V10 integer body on i64 registers. Every value is canonical: I32 sign-extended, U32
 /// zero-extended. Signed 64-bit division and comparison are therefore exact for both types.
 const IntegerEmitter = struct {
     f: *jit.ir.Func,
@@ -501,10 +501,69 @@ const IntegerEmitter = struct {
                     if (node.op == .shl) break :blk try self.canonical(node.ty, try self.arith(.shl, self.values[node.lhs], count));
                     break :blk try self.arith(if (node.ty == .i32) .sar else .shr, self.values[node.lhs], count);
                 },
-                // The conditional root consumes its comparison and its arms.
+                // `branch` consumes a comparison; compileIntegerPair and emitTree the arms.
                 .lt, .le, .gt, .ge, .eq, .ne, .@"if" => return error.UnsupportedNativeIr,
             };
         }
+    }
+
+    /// Ends the current block with the comparison `condition`, whose operands are already emitted.
+    /// The body continues in the true arm; the result is the block of the false arm.
+    fn branch(self: *IntegerEmitter, condition: bridge_integer.Node) !u32 {
+        const yes = try self.f.addBlock("if.true");
+        const no = try self.f.addBlock("if.false");
+        try self.f.emit(self.block, .{ .cbr = .{
+            .cond = switch (condition.op) {
+                .lt => .lt,
+                .le => .le,
+                .gt => .gt,
+                .ge => .ge,
+                .eq => .eq,
+                .ne => .ne,
+                else => return error.UnsupportedNativeIr,
+            },
+            .a = self.values[condition.lhs],
+            .b = self.values[condition.rhs],
+            .then = yes,
+            .@"else" = no,
+        } });
+        self.block = yes;
+        return no;
+    }
+
+    fn jump(self: *IntegerEmitter, target: u32, value: jit.ir.VReg) !void {
+        try self.f.emit(self.block, .{ .bra = .{ .target = target, .args = try self.f.alloc().dupe(jit.ir.VReg, &.{value}) } });
+    }
+
+    /// V10: the subtree that ends at `index`. The arms of a conditional pass their value to the join
+    /// block as its parameter, so it can be an operand.
+    fn emitTree(self: *IntegerEmitter, index: u32) !void {
+        const node = self.function.nodes[index];
+        switch (node.op) {
+            .param, .constant => {},
+            .cast => try self.emitTree(node.lhs),
+            .@"if" => {
+                const condition = self.function.nodes[node.lhs];
+                try self.emitTree(condition.lhs);
+                try self.emitTree(condition.rhs);
+                const no = try self.branch(condition);
+                const join = try self.f.addBlock("if.join");
+                self.values[index] = self.f.newVReg();
+                self.f.blocks.items[join].params = try self.f.alloc().dupe(jit.ir.VReg, &.{self.values[index]});
+                try self.emitTree(node.rhs);
+                try self.jump(join, self.values[node.rhs]);
+                self.block = no;
+                try self.emitTree(node.immediate);
+                try self.jump(join, self.values[node.immediate]);
+                self.block = join;
+                return;
+            },
+            else => {
+                try self.emitTree(node.lhs);
+                try self.emitTree(node.rhs);
+            },
+        }
+        try self.emit(index, index + 1);
     }
 
     fn ret(self: *IntegerEmitter, node: u32) !void {
@@ -513,7 +572,7 @@ const IntegerEmitter = struct {
     }
 };
 
-/// V9 scalar. Call it with `Executable.evalPacked`.
+/// V9 and V10 scalar. Call it with `Executable.evalPacked`.
 pub fn compileIntegerPair(allocator: std.mem.Allocator, function: *const bridge_integer.Function) !Executable {
     if (builtin.cpu.arch != .aarch64 and builtin.cpu.arch != .x86_64) return error.UnsupportedHost;
     var f = jit.ir.Func.init(allocator);
@@ -525,27 +584,13 @@ pub fn compileIntegerPair(allocator: std.mem.Allocator, function: *const bridge_
     defer allocator.free(values);
     var emitter: IntegerEmitter = .{ .f = &f, .block = try f.addBlock("entry"), .function = function, .values = values };
     const root = function.nodes[function.return_node];
-    if (root.op == .@"if") {
+    if (function.nested) {
+        try emitter.emitTree(function.return_node);
+        try emitter.ret(function.return_node);
+    } else if (root.op == .@"if") {
         const condition = function.nodes[root.lhs];
         try emitter.emit(0, root.lhs);
-        const yes = try f.addBlock("if.true");
-        const no = try f.addBlock("if.false");
-        try f.emit(emitter.block, .{ .cbr = .{
-            .cond = switch (condition.op) {
-                .lt => .lt,
-                .le => .le,
-                .gt => .gt,
-                .ge => .ge,
-                .eq => .eq,
-                .ne => .ne,
-                else => return error.UnsupportedNativeIr,
-            },
-            .a = values[condition.lhs],
-            .b = values[condition.rhs],
-            .then = yes,
-            .@"else" = no,
-        } });
-        emitter.block = yes;
+        const no = try emitter.branch(condition);
         try emitter.emit(root.lhs + 1, root.rhs + 1);
         try emitter.ret(root.rhs);
         emitter.block = no;

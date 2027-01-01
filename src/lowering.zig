@@ -210,7 +210,7 @@ const IntegerEmitter = struct {
                 .param => self.params[node.lhs],
                 .constant => self.int32(node.immediate),
                 .cast => self.values[node.lhs], // same 32 bits, only the type changes
-                .@"if" => unreachable, // emitted as control flow by addInteger
+                .@"if" => unreachable, // emitted as control flow by addInteger and emitTree
                 else => blk: {
                     const lhs = self.values[node.lhs];
                     const rhs = self.values[node.rhs];
@@ -245,12 +245,46 @@ const IntegerEmitter = struct {
         }
     }
 
+    /// V10: the subtree that ends at `node`. A conditional joins its arms in a phi, so its value can
+    /// be an operand; an arm may itself end in another block than the one it started in.
+    fn emitTree(self: *const IntegerEmitter, index: u32) void {
+        const node = self.function.nodes[index];
+        switch (node.op) {
+            .param, .constant => {},
+            .cast => self.emitTree(node.lhs),
+            .@"if" => {
+                self.emitTree(node.lhs);
+                const arms = [_]llvm.LLVMBasicBlockRef{ self.block("if.true"), self.block("if.false") };
+                const join = self.block("if.join");
+                _ = llvm.LLVMBuildCondBr(self.builder, self.values[node.lhs], arms[0], arms[1]);
+                var incoming: [2]llvm.LLVMValueRef = undefined;
+                var predecessors: [2]llvm.LLVMBasicBlockRef = undefined;
+                for (arms, [_]u32{ node.rhs, node.immediate }, &incoming, &predecessors) |arm, root, *value, *end| {
+                    llvm.LLVMPositionBuilderAtEnd(self.builder, arm);
+                    self.emitTree(root);
+                    value.* = self.values[root];
+                    end.* = llvm.LLVMGetInsertBlock(self.builder);
+                    _ = llvm.LLVMBuildBr(self.builder, join);
+                }
+                llvm.LLVMPositionBuilderAtEnd(self.builder, join);
+                self.values[index] = llvm.LLVMBuildPhi(self.builder, llvm.LLVMInt32TypeInContext(self.ctx), "if.value");
+                llvm.LLVMAddIncoming(self.values[index], &incoming, &predecessors, incoming.len);
+                return;
+            },
+            else => {
+                self.emitTree(node.lhs);
+                self.emitTree(node.rhs);
+            },
+        }
+        self.emit(index, index + 1);
+    }
+
     fn ret(self: *const IntegerEmitter, node: u32) void {
         _ = llvm.LLVMBuildRet(self.builder, llvm.LLVMBuildZExt(self.builder, self.values[node], llvm.LLVMInt64TypeInContext(self.ctx), "packed"));
     }
 };
 
-/// V9: `i64(i64,i64)` with sign-extended arguments and the packed result of bridge_v9.h.
+/// V9 and V10: `i64(i64,i64)` with sign-extended arguments and the packed result of bridge_v9.h.
 pub fn addInteger(allocator: std.mem.Allocator, ctx: llvm.LLVMContextRef, mod: llvm.LLVMModuleRef, symbol: [*:0]const u8, function: *const bridge_integer.Function) !void {
     if (llvm.LLVMGetNamedFunction(mod, symbol) != null) return error.DuplicateSymbol;
     const values = try allocator.alloc(llvm.LLVMValueRef, function.nodes.len);
@@ -273,6 +307,10 @@ pub fn addInteger(allocator: std.mem.Allocator, ctx: llvm.LLVMContextRef, mod: l
         },
         .values = values,
     };
+    if (function.nested) {
+        emitter.emitTree(function.return_node);
+        return emitter.ret(function.return_node);
+    }
     const root = function.nodes[function.return_node];
     if (root.op != .@"if") {
         emitter.emit(0, function.nodes.len);

@@ -70,7 +70,7 @@ Each refusal happens before any provider is called, with this reason:
 | --- | --- |
 | `a&b`, <code>a&#124;b</code>, `a^b`, `a<<<b`, `a>>>b` | `integer operator is not one of + - * / % << >>` |
 | casts through `int8`, `int64`, `float` and every other call | `call is not a cast between int and uint` |
-| a conditional inside an operand or an arm | `unsupported integer expression kind` |
+| a conditional inside an operand or an arm | not by V9; the exporter writes a [[BRIDGE_V10\|V10]] record |
 | effects such as `print`, or a `uint` signature | `unsupported integer signature/effects` |
 
 In hybrid mode `zdaslang run` can leave a function interpreted only when it has no effects and
@@ -83,8 +83,8 @@ grid of `INT_MIN`, `INT_MIN+1`, -32, -7, -1, 0, 1, 5, 33 and `INT_MAX`. An indep
 LLVM ORC and ZJIT must give the same 1,600 outcomes: the value, or the error kind and its line and
 column. 72 of them raise. `fixtures/integer_refused.das` holds the refused shapes.
 `scripts/integer_context_probe.py` runs the same source through `zdaslang run` with both providers:
-8 installed functions, 32 native calls, recovered errors, 4 unhandled errors with their stock text,
-and 16 refusals.
+8 installed functions and 32 native calls of V9 and as many of V10, recovered errors, 4 unhandled
+errors with their stock text, and 22 refusals.
 
 ```sh
 zig build integer-probe runner -Dzjit-provider=true -Dcontext-dispatch=true \
@@ -93,7 +93,7 @@ for mode in division bits; do
   zig-out/bin/zdaslang-integer-probe "$mode" "$PINNED_ROOT" fixtures/integer_semantics.das
 done
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/integer_context_probe.py zig-out/bin/zdaslang \
-  "$PINNED_ROOT" fixtures/integer_semantics.das fixtures/integer_refused.das
+  "$PINNED_ROOT" fixtures/integer_semantics.das fixtures/integer_nested.das fixtures/integer_refused.das
 ```
 
 These checks ran on Linux x86-64 with a Debug adapter, Zig 0.17.1 and LLVM 22.1.8, with the probes
